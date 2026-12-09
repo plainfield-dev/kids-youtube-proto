@@ -1,2 +1,36 @@
-# kids-youtube-proto
-Kids YouTube Prototype v2 (Colors Dance Short + 15-min Pilot Episode)
+# Kids YouTube Prototype v2 (`plainfield-dev/kids-youtube-proto`)
+
+対象：2〜5歳・世界向け（英語、言葉少なめ）の子供向けYouTube試作 v2（2本）の制作コード・イラスト素材・検証用フレーム・レンダリング済み動画一式です。
+
+## 制作物一覧
+
+1. **`output/01_colors_dance_v2_short.mp4`** — **Colors Dance v2**（縦型ショート `1080×1920`、約41秒、24fps）
+   - 色×ダンス：`Red / Stomp`、`Blue / Jump`、`Yellow / Clap`、`Green / Spin` のオリジナル歌詞・メロディ
+   - 2.5秒以内のテンポ良いカット割り（ズーム・引き・左右反転・表情切替・小道具ポップアップ）
+   - ラストは D メジャーへ転調し、全4色メドレー＋虹の公園フィナーレで盛り上げ
+2. **`output/02_rainbow_playtime_pilot_12min.mp4`** — **Mimi & Bobo's Rainbow Playtime!**（横型本編パイロット `1920×1080`、12分00秒、24fps）
+   - 1本目のループ量産ではなく、完全オリジナル4コーナー＋3分ごとの驚きフック＋キャラ会話による1話完結の番組構成
+   - `0:00〜0:30`：冒頭ハイライト・プレビュー（一番楽しい場面を先出し）
+   - `0:30〜1:10`：Mimi & Bobo のオープニング会話
+   - `1:10〜3:00`：コーナー1「色のダンス＆カラークイズ」（Mimi & Bobo デュエット）
+   - `3:00〜3:35`：3分目の驚き（空から星と風船が降ってくる！）＋会話
+   - `3:35〜5:55`：コーナー2「数の歌（Count 1 to 5 Playground）」（Gメジャー・マーチ風オリジナル曲）
+   - `5:55〜6:30`：6分目の驚き（動物の鳴き声ミステリー！）＋会話
+   - `6:30〜8:55`：コーナー3「動物の歌（Happy Animal Friends）」（Fメジャー・子犬／カエル／小鳥／子猫／うさぎ）
+   - `8:55〜9:25`：9分目の驚き（魔法の音楽ステージ点灯！）＋会話
+   - `9:25〜11:25`：コーナー4「体の部位ダンス（Move Your Body）」（Head / Ears / Paws / Tummy / Feet）
+   - `11:25〜12:00`：全5匹大集合フィナーレ＆グッバイ
+
+## 技術構成（v1からの刷新ポイント）
+
+- **絵**：コード図形を廃止し、2D絵本・アニメ風の統一イラスト（主役の子猫 Mimi 6ポーズ、相棒うさぎ Bobo 2ポーズ、動物仲間3匹、色・コーナー別背景13枚、小道具4点）を生成し、エッジFlood-fillによる綺麗な透過PNG化＋Squash&Stretch・回転・反転・カメラワーク合成
+- **歌唱音声**：暗い機械読み上げを廃止し、明るい子供向けニューラル音声（`en-US-AnaNeural` / `en-GB-MaisieNeural`）に対し、**Praat PSOLA（`praat-parselmouth`）** で音符単位の正確なメロディ音高マッピング・しゃくり・ビブラート・ユニゾンダブルトラック・3度/5度ハモリ・明るめEQ・軽リバーブを適用した「明るく元気な歌唱ボーカル」を生成
+- **音楽・効果音**：`midiutil` + `FluidSynth`（`FluidR3_GM.sf2`）による実楽器寄り編曲（ナイロンギター／ウクレレ、ブライトピアノ、マリンバ、グロッケン、アコースティックベース、手拍子・シェイカー・タンバリン）＋オリジナル合成SFX（足踏み・ジャンプ・手拍子・回転・キラキラ・ポップ・ファンファーレ）
+
+## 再現コマンド
+
+```bash
+python3 src/prepare_assets.py
+python3 src/build_short_colors_dance.py
+python3 src/build_pilot_episode.py
+```

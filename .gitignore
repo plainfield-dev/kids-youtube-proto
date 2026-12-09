@@ -1,0 +1,6 @@
+# Exclude large uncompressed audio intermediates and caches
+audio/
+__pycache__/
+*.pyc
+output/_pilot_chunk*.mp4
+output/_pilot_concat.txt
