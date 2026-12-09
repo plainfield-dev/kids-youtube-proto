@@ -21,10 +21,13 @@ from audio_engine import (
 from video_engine import (
     AssetBank,
     VideoPipeWriter,
+    smooth_camera,
     paste_sprite,
+    draw_parallax_floating_layer,
     draw_pop_badge,
     draw_confetti_and_sparkles,
     draw_stomp_burst,
+    apply_cut_transition,
 )
 
 REPO_DIR = "/home/antigravity/plainfield-dev/kids-youtube-proto"
@@ -216,225 +219,198 @@ def build_audio():
 
 
 def render_video():
-    print("[Short] Rendering 1080x1920 vertical animation at 24fps...")
+    print("[Short] Rendering 1080x1920 vertical 24fps full-motion 5-layer parallax animation...")
     bank = AssetBank(W, H)
     writer = VideoPipeWriter(OUT_MP4, OUT_WAV, W, H, fps=FPS, crf=21)
     total_frames = int(round(TOTAL_SEC * FPS))
 
-    f_big = bank.font(104)
-    f_sub = bank.font(74)
+    f_big = bank.font(96)
+    f_sub = bank.font(68)
+    cam_modes = ["dolly_in", "pan_right", "dolly_out", "pan_left", "closeup_rise"]
 
     for fi in range(total_frames):
         t = fi / FPS
         bar = t / BAR
         beat = t / BEAT
         beat_phase = beat % 1.0
+        breath = 1.0 + 0.025 * math.sin(t * 4.2)
 
-        # Determine section & sub-cut (every <= 2.5s so no shot lasts >= 3s!)
         if bar < 2.0:
             # INTRO (0..3.75s) -> 2 cuts of 1.875s
             sub = 0 if bar < 1.0 else 1
-            local_t = t - sub * BAR
+            cut_t = t - sub * BAR
+            cam = smooth_camera(t, cut_t, BAR, mode="dolly_in" if sub == 0 else "closeup_rise")
+            bg = bank.bg_with_camera("bg_park_rainbow_v", cam, t)
+            props = ["prop_red_apple", "prop_blue_balloon", "prop_yellow_star", "prop_green_leaf"]
+            draw_parallax_floating_layer(bg, bank, cam, t, props, layer="back", seed=11)
+
             if sub == 0:
-                bg = bank.bg("bg_park_rainbow_v", scale=1.02 + 0.08 * (local_t / BAR), pan_y=-0.05)
-                bounce = abs(math.sin(beat * math.pi)) * 45
-                paste_sprite(bg, bank.char("mimi_happy_wave"), W * 0.5, H * 0.78 - bounce, 720,
-                             squash_x=1.0 + 0.05 * math.sin(beat * math.pi * 2),
-                             squash_y=1.0 - 0.05 * math.sin(beat * math.pi * 2),
-                             angle_deg=math.sin(beat * math.pi) * 6)
-                draw_pop_badge(bg, "COLORS DANCE!", W * 0.5, 270, f_big, (255, 86, 120))
+                bounce = abs(math.sin(beat * math.pi)) * 52
+                paste_sprite(bg, bank.char("mimi_happy_wave"), W * 0.5, H * 0.78 - bounce, 710 * breath,
+                             squash_x=1.0 + 0.06 * math.sin(beat * math.pi * 2),
+                             squash_y=1.0 - 0.06 * math.sin(beat * math.pi * 2),
+                             angle_deg=math.sin(beat * math.pi) * 7, bank=bank, cam=cam, parallax=1.42)
+                draw_parallax_floating_layer(bg, bank, cam, t, props, layer="front", seed=11)
+                draw_pop_badge(bg, "COLORS DANCE!", W * 0.5, 250, f_big, (255, 86, 120), t=t, cut_t=cut_t)
             else:
-                # Close-up excited Mimi!
-                bg = bank.bg("bg_park_rainbow_v", scale=1.18, pan_y=-0.15)
-                pop_sc = 1.0 + 0.08 * math.sin(local_t * 10)
-                paste_sprite(bg, bank.char("mimi_surprised_excited"), W * 0.5, H * 0.84, 900 * pop_sc,
-                             angle_deg=math.sin(local_t * 8) * 5)
-                draw_pop_badge(bg, "LET'S GO!", W * 0.5, 250, f_big, (255, 168, 38))
-            draw_confetti_and_sparkles(bg, t, seed=10, count=26)
+                paste_sprite(bg, bank.char("mimi_surprised_excited"), W * 0.5, H * 0.84, 860 * breath,
+                             angle_deg=math.sin(cut_t * 8) * 6, bank=bank, cam=cam, parallax=1.45)
+                draw_parallax_floating_layer(bg, bank, cam, t, props, layer="front", seed=12)
+                draw_pop_badge(bg, "LET'S GO!", W * 0.5, 240, f_big, (255, 168, 38), t=t, cut_t=cut_t)
+            draw_confetti_and_sparkles(bg, t, seed=10, count=24, cam=cam)
+            apply_cut_transition(bg, cut_t, accent_color=(255, 235, 160))
 
         elif bar < 6.0:
-            # RED / STOMP (3.75s..11.25s) -> 3 distinct cuts (~2.5s each)
+            # RED / STOMP (3.75s..11.25s) -> 3 distinct cuts (2.5s each)
             sec_t = t - 2.0 * BAR
             cut = min(2, int(sec_t / 2.5))
-            stomp_hit = math.exp(-beat_phase * 8.0)
-            shake_y = stomp_hit * 24.0 * math.sin(beat_phase * 30.0)
+            cut_t = sec_t - cut * 2.5
+            stomp_hit = math.exp(-beat_phase * 7.5)
+            shake_y = stomp_hit * 22.0 * math.sin(beat_phase * 28.0)
             flip = (int(beat) % 2 == 1)
+            cam = smooth_camera(t, cut_t, 2.5, mode=cam_modes[cut % len(cam_modes)], shake_y=shake_y)
+            pal = [(255, 72, 72), (255, 190, 90), (255, 130, 145)]
 
-            if cut == 0:
-                bg = bank.bg("bg_red_apples_v", scale=1.04 + 0.05 * stomp_hit, pan_y=shake_y / 800.0)
-                paste_sprite(bg, bank.char("prop_red_apple"), W * 0.18, H * 0.44 - abs(math.sin(beat * math.pi)) * 45, 210, anchor="center", draw_shadow=False, angle_deg=-12 + 12 * math.sin(t * 4))
-                paste_sprite(bg, bank.char("prop_red_apple"), W * 0.82, H * 0.42 - abs(math.cos(beat * math.pi)) * 45, 210, anchor="center", draw_shadow=False, angle_deg=12 - 12 * math.sin(t * 4))
-                draw_stomp_burst(bg, W * 0.5, H * 0.80, beat_phase, (255, 65, 65))
-                paste_sprite(bg, bank.char("mimi_stomp_red"), W * 0.5, H * 0.80 - (1 - stomp_hit) * 35, 760,
-                             squash_x=1.0 + 0.16 * stomp_hit, squash_y=1.0 - 0.14 * stomp_hit, flip_x=flip)
-            elif cut == 1:
-                # Big close-up angle!
-                bg = bank.bg("bg_red_apples_v", scale=1.20, pan_x=0.15, pan_y=0.10 + shake_y / 700.0)
-                draw_stomp_burst(bg, W * 0.5, H * 0.86, beat_phase, (255, 50, 50))
-                paste_sprite(bg, bank.char("mimi_stomp_red"), W * 0.5, H * 0.86 - (1 - stomp_hit) * 28, 960,
-                             squash_x=1.0 + 0.18 * stomp_hit, squash_y=1.0 - 0.15 * stomp_hit, flip_x=flip, angle_deg=(-8 if flip else 8) * stomp_hit)
-                paste_sprite(bg, bank.char("prop_red_apple"), W * 0.84, H * 0.30, 230, anchor="center", draw_shadow=False, angle_deg=math.sin(t * 6) * 18)
-            else:
-                # Wide playful side-to-side stomp with 3 bouncing apples
-                bg = bank.bg("bg_red_apples_v", scale=1.06, pan_x=-0.12)
-                mx = W * 0.5 + math.sin(sec_t * 2.5) * 130
-                draw_stomp_burst(bg, mx, H * 0.80, beat_phase, (255, 65, 65))
-                paste_sprite(bg, bank.char("mimi_stomp_red"), mx, H * 0.80 - (1 - stomp_hit) * 35, 780,
-                             squash_x=1.0 + 0.15 * stomp_hit, squash_y=1.0 - 0.12 * stomp_hit, flip_x=flip)
-                for ai in range(3):
-                    ax = W * (0.2 + 0.3 * ai)
-                    ay = H * 0.38 - abs(math.sin((beat + ai * 0.35) * math.pi)) * 70
-                    paste_sprite(bg, bank.char("prop_red_apple"), ax, ay, 180, anchor="center", draw_shadow=False)
+            bg = bank.bg_with_camera("bg_red_apples_v", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_red_apple"], layer="back", seed=21, palette=pal)
 
-            draw_pop_badge(bg, "RED!", W * 0.5, 220, f_big, (238, 56, 56))
-            draw_pop_badge(bg, "STOMP! STOMP!", W * 0.5, 365, f_sub, (255, 118, 66), scale=0.92 + 0.08 * stomp_hit)
-            draw_confetti_and_sparkles(bg, t, seed=20, count=18, palette=[(255, 65, 65), (255, 195, 80), (255, 120, 120)])
+            mx = W * 0.5 + (math.sin(sec_t * 2.4) * 110 if cut == 2 else 0.0)
+            sz = 900 if cut == 1 else 740
+            my = H * (0.85 if cut == 1 else 0.79)
+            draw_stomp_burst(bg, mx, my, beat_phase, (255, 65, 65), cam=cam)
+            paste_sprite(bg, bank.char("mimi_stomp_red"), mx, my - (1 - stomp_hit) * 38, sz * breath,
+                         squash_x=1.0 + 0.16 * stomp_hit, squash_y=1.0 - 0.14 * stomp_hit,
+                         flip_x=flip, angle_deg=(-7 if flip else 7) * stomp_hit,
+                         bank=bank, cam=cam, parallax=1.45)
+
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_red_apple"], layer="front", seed=21, palette=pal)
+            draw_pop_badge(bg, "RED!", W * 0.5, 210, f_big, (238, 56, 56), t=t, cut_t=cut_t)
+            draw_pop_badge(bg, "STOMP! STOMP!", W * 0.5, 345, f_sub, (255, 118, 66), scale=0.92 + 0.08 * stomp_hit, t=t, cut_t=cut_t)
+            draw_confetti_and_sparkles(bg, t, seed=20, count=20, palette=pal, cam=cam)
+            apply_cut_transition(bg, cut_t, accent_color=(255, 160, 160))
 
         elif bar < 10.0:
-            # BLUE / JUMP (11.25s..18.75s) -> 3 distinct cuts (~2.5s each)
+            # BLUE / JUMP (11.25s..18.75s) -> 3 distinct cuts (2.5s each)
             sec_t = t - 6.0 * BAR
             cut = min(2, int(sec_t / 2.5))
-            jump_arc = abs(math.sin(beat * math.pi))  # 0 on ground, 1 at peak
+            cut_t = sec_t - cut * 2.5
+            jump_arc = abs(math.sin(beat * math.pi))
             stretch_y = 0.88 + 0.24 * jump_arc
             stretch_x = 1.12 - 0.18 * jump_arc
+            cam = smooth_camera(t, cut_t, 2.5, mode=cam_modes[(cut + 1) % len(cam_modes)])
+            cam.pan_y -= 0.14 * jump_arc  # Camera lifts with Mimi's jump!
+            pal = [(56, 182, 255), (150, 225, 255), (255, 255, 255)]
 
-            if cut == 0:
-                bg = bank.bg("bg_blue_sky_v", scale=1.03, pan_y=-0.12 * jump_arc)
-                paste_sprite(bg, bank.char("prop_blue_balloon"), W * 0.20, H * 0.36 + math.sin(t * 3) * 35, 260, anchor="center", draw_shadow=False)
-                paste_sprite(bg, bank.char("prop_blue_balloon"), W * 0.82, H * 0.42 + math.cos(t * 2.7) * 35, 240, anchor="center", draw_shadow=False)
-                paste_sprite(bg, bank.char("mimi_jump_blue"), W * 0.5, H * 0.82 - jump_arc * 310, 740,
-                             squash_x=stretch_x, squash_y=stretch_y, angle_deg=math.sin(beat * math.pi) * 8)
-            elif cut == 1:
-                # High-sky camera angle! Big joyful zoom in air
-                bg = bank.bg("bg_blue_sky_v", scale=1.18, pan_y=-0.35)
-                paste_sprite(bg, bank.char("prop_blue_balloon"), W * 0.16, H * 0.28 + math.sin(t * 4) * 30, 290, anchor="center", draw_shadow=False)
-                paste_sprite(bg, bank.char("prop_blue_balloon"), W * 0.84, H * 0.32 + math.cos(t * 3.5) * 30, 290, anchor="center", draw_shadow=False)
-                paste_sprite(bg, bank.char("mimi_jump_blue"), W * 0.5, H * 0.82 - jump_arc * 240, 920,
-                             squash_x=stretch_x, squash_y=stretch_y, flip_x=(int(beat) % 2 == 1))
-            else:
-                # Excited landing + huge jump finale
-                bg = bank.bg("bg_blue_sky_v", scale=1.08 + 0.08 * jump_arc, pan_x=0.10)
-                pose = "mimi_surprised_excited" if sec_t > 6.3 else "mimi_jump_blue"
-                paste_sprite(bg, bank.char(pose), W * 0.5, H * 0.82 - jump_arc * 280, 820,
-                             squash_x=stretch_x, squash_y=stretch_y)
-                paste_sprite(bg, bank.char("prop_blue_balloon"), W * 0.25, H * 0.45 - jump_arc * 80, 230, anchor="center", draw_shadow=False)
-                paste_sprite(bg, bank.char("prop_blue_balloon"), W * 0.75, H * 0.45 - jump_arc * 80, 230, anchor="center", draw_shadow=False)
+            bg = bank.bg_with_camera("bg_blue_sky_v", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_blue_balloon"], layer="back", seed=31, palette=pal)
 
-            draw_pop_badge(bg, "BLUE!", W * 0.5, 220, f_big, (38, 152, 245))
-            draw_pop_badge(bg, "JUMP! JUMP!", W * 0.5, 365, f_sub, (72, 198, 255), scale=0.92 + 0.08 * jump_arc)
-            draw_confetti_and_sparkles(bg, t, seed=30, count=20, palette=[(56, 182, 255), (160, 230, 255), (255, 255, 255)])
+            sz = 870 if cut == 1 else 730
+            pose = "mimi_surprised_excited" if (cut == 2 and sec_t > 6.3) else "mimi_jump_blue"
+            paste_sprite(bg, bank.char(pose), W * 0.5, H * 0.82 - jump_arc * 270, sz * breath,
+                         squash_x=stretch_x, squash_y=stretch_y,
+                         flip_x=(cut == 1 and int(beat) % 2 == 1),
+                         angle_deg=math.sin(beat * math.pi) * 9, bank=bank, cam=cam, parallax=1.45)
+
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_blue_balloon"], layer="front", seed=31, palette=pal)
+            draw_pop_badge(bg, "BLUE!", W * 0.5, 210, f_big, (38, 152, 245), t=t, cut_t=cut_t)
+            draw_pop_badge(bg, "JUMP! JUMP!", W * 0.5, 345, f_sub, (72, 198, 255), scale=0.92 + 0.08 * jump_arc, t=t, cut_t=cut_t)
+            draw_confetti_and_sparkles(bg, t, seed=30, count=22, palette=pal, cam=cam)
+            apply_cut_transition(bg, cut_t, accent_color=(165, 230, 255))
 
         elif bar < 14.0:
-            # YELLOW / CLAP (18.75s..26.25s) -> 3 distinct cuts (~2.5s each)
+            # YELLOW / CLAP (18.75s..26.25s) -> 3 distinct cuts (2.5s each)
             sec_t = t - 10.0 * BAR
             cut = min(2, int(sec_t / 2.5))
-            clap_pop = math.exp(-beat_phase * 9.0)
+            cut_t = sec_t - cut * 2.5
+            clap_pop = math.exp(-beat_phase * 8.5)
+            cam = smooth_camera(t, cut_t, 2.5, mode=cam_modes[(cut + 2) % len(cam_modes)])
+            pal = [(255, 212, 59), (255, 169, 77), (255, 248, 190)]
 
-            if cut == 0:
-                bg = bank.bg("bg_yellow_sun_v", scale=1.04 + 0.04 * clap_pop)
-                paste_sprite(bg, bank.char("prop_yellow_star"), W * 0.20, H * 0.42, 220 * (1 + 0.18 * clap_pop), anchor="center", draw_shadow=False, angle_deg=math.sin(t * 5) * 20)
-                paste_sprite(bg, bank.char("prop_yellow_star"), W * 0.80, H * 0.42, 220 * (1 + 0.18 * clap_pop), anchor="center", draw_shadow=False, angle_deg=-math.sin(t * 5) * 20)
-                paste_sprite(bg, bank.char("mimi_clap_yellow"), W * 0.5, H * 0.82, 760 * (1 + 0.07 * clap_pop),
-                             angle_deg=math.sin(beat * math.pi) * 9)
-            elif cut == 1:
-                # Close-up radiant clap!
-                bg = bank.bg("bg_yellow_sun_v", scale=1.20, pan_y=-0.10)
-                paste_sprite(bg, bank.char("mimi_clap_yellow"), W * 0.5, H * 0.88, 960 * (1 + 0.08 * clap_pop),
-                             flip_x=(int(beat) % 2 == 1), angle_deg=math.sin(beat * math.pi) * 7)
-                paste_sprite(bg, bank.char("prop_yellow_star"), W * 0.17, H * 0.55, 240 * (1 + 0.2 * clap_pop), anchor="center", draw_shadow=False, angle_deg=t * 90)
-                paste_sprite(bg, bank.char("prop_yellow_star"), W * 0.83, H * 0.55, 240 * (1 + 0.2 * clap_pop), anchor="center", draw_shadow=False, angle_deg=-t * 90)
-            else:
-                # Dancing side to side with 3 spinning stars
-                bg = bank.bg("bg_yellow_sun_v", scale=1.08, pan_x=math.sin(sec_t * 2) * 0.12)
-                mx = W * 0.5 + math.sin(beat * math.pi * 0.5) * 140
-                paste_sprite(bg, bank.char("mimi_clap_yellow"), mx, H * 0.82 - clap_pop * 35, 800,
-                             flip_x=(math.cos(beat * math.pi * 0.5) < 0), angle_deg=math.sin(beat * math.pi) * 10)
-                for si in range(3):
-                    sx = W * (0.2 + 0.3 * si)
-                    sy = H * 0.36 + math.sin(t * 4 + si) * 35
-                    paste_sprite(bg, bank.char("prop_yellow_star"), sx, sy, 185 * (1 + 0.15 * clap_pop), anchor="center", draw_shadow=False, angle_deg=t * 70 * (1 if si % 2 == 0 else -1))
+            bg = bank.bg_with_camera("bg_yellow_sun_v", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_yellow_star"], layer="back", seed=41, palette=pal)
 
-            draw_pop_badge(bg, "YELLOW!", W * 0.5, 220, f_big, (245, 184, 22))
-            draw_pop_badge(bg, "CLAP! CLAP!", W * 0.5, 365, f_sub, (255, 146, 43), scale=0.92 + 0.08 * clap_pop)
-            draw_confetti_and_sparkles(bg, t, seed=40, count=22, palette=[(255, 212, 59), (255, 169, 77), (255, 245, 180)])
+            mx = W * 0.5 + (math.sin(beat * math.pi * 0.5) * 120 if cut == 2 else 0.0)
+            sz = 900 if cut == 1 else 750
+            paste_sprite(bg, bank.char("mimi_clap_yellow"), mx, H * (0.86 if cut == 1 else 0.81) - clap_pop * 32,
+                         sz * (1.0 + 0.07 * clap_pop) * breath,
+                         flip_x=(cut == 1 and int(beat) % 2 == 1),
+                         angle_deg=math.sin(beat * math.pi) * 10, bank=bank, cam=cam, parallax=1.45)
+
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_yellow_star"], layer="front", seed=41, palette=pal)
+            draw_pop_badge(bg, "YELLOW!", W * 0.5, 210, f_big, (245, 184, 22), t=t, cut_t=cut_t)
+            draw_pop_badge(bg, "CLAP! CLAP!", W * 0.5, 345, f_sub, (255, 146, 43), scale=0.92 + 0.08 * clap_pop, t=t, cut_t=cut_t)
+            draw_confetti_and_sparkles(bg, t, seed=40, count=24, palette=pal, cam=cam)
+            apply_cut_transition(bg, cut_t, accent_color=(255, 242, 160))
 
         elif bar < 18.0:
-            # GREEN / SPIN (26.25s..33.75s) -> 3 distinct cuts (~2.5s each)
+            # GREEN / SPIN (26.25s..33.75s) -> 3 distinct cuts (2.5s each)
             sec_t = t - 14.0 * BAR
             cut = min(2, int(sec_t / 2.5))
-            # 3D-like twirl effect: smooth horizontal scale cosine with minimum thickness
-            twirl_cos = math.cos(sec_t * math.pi * 2.2)
+            cut_t = sec_t - cut * 2.5
+            twirl_cos = math.cos(sec_t * math.pi * 2.3)
             spin_sx = math.copysign(max(0.28, abs(twirl_cos)), twirl_cos)
-            tilt = math.sin(sec_t * math.pi * 2.2) * 14.0
+            tilt = math.sin(sec_t * math.pi * 2.3) * 14.0
+            cam = smooth_camera(t, cut_t, 2.5, mode=cam_modes[(cut + 3) % len(cam_modes)])
+            pal = [(72, 213, 108), (170, 245, 130), (255, 235, 110)]
 
-            if cut == 0:
-                bg = bank.bg("bg_green_meadow_v", scale=1.05 + 0.05 * math.sin(sec_t * 3))
-                for li in range(2):
-                    ang = t * 2.8 + li * math.pi
-                    lx = W * 0.5 + math.cos(ang) * 340
-                    ly = H * 0.55 + math.sin(ang) * 140
-                    paste_sprite(bg, bank.char("prop_green_leaf"), lx, ly, 190, anchor="center", draw_shadow=False, angle_deg=t * 140)
-                paste_sprite(bg, bank.char("mimi_spin_green"), W * 0.5, H * 0.80 - abs(math.sin(beat * math.pi)) * 45, 760,
-                             squash_x=spin_sx, squash_y=1.0, angle_deg=tilt)
-            elif cut == 1:
-                # Close-up dizzy joyful spin!
-                bg = bank.bg("bg_green_meadow_v", scale=1.20, pan_x=math.sin(sec_t * 2) * 0.15)
-                paste_sprite(bg, bank.char("mimi_spin_green"), W * 0.5, H * 0.85, 930,
-                             squash_x=spin_sx, squash_y=1.02, angle_deg=tilt * 1.2)
-                paste_sprite(bg, bank.char("prop_green_leaf"), W * 0.18, H * 0.36, 220, anchor="center", draw_shadow=False, angle_deg=-t * 180)
-                paste_sprite(bg, bank.char("prop_green_leaf"), W * 0.82, H * 0.36, 220, anchor="center", draw_shadow=False, angle_deg=t * 180)
+            bg = bank.bg_with_camera("bg_green_meadow_v", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_green_leaf"], layer="back", seed=51, palette=pal)
+
+            sz = 880 if cut == 1 else 750
+            if cut == 2 and sec_t > 6.2:
+                paste_sprite(bg, bank.char("mimi_surprised_excited"), W * 0.5, H * 0.82, 830 * breath,
+                             angle_deg=math.sin(t * 11) * 6, bank=bank, cam=cam, parallax=1.45)
             else:
-                # Spin into happy surprise pose!
-                bg = bank.bg("bg_green_meadow_v", scale=1.10)
-                if sec_t < 6.2:
-                    paste_sprite(bg, bank.char("mimi_spin_green"), W * 0.5, H * 0.80, 800, squash_x=spin_sx, angle_deg=tilt)
-                else:
-                    paste_sprite(bg, bank.char("mimi_surprised_excited"), W * 0.5, H * 0.82, 860, angle_deg=math.sin(t * 12) * 6)
-                for li in range(3):
-                    lx = W * (0.2 + 0.3 * li)
-                    ly = H * 0.36 + math.cos(t * 4 + li) * 40
-                    paste_sprite(bg, bank.char("prop_green_leaf"), lx, ly, 180, anchor="center", draw_shadow=False, angle_deg=t * 120)
+                paste_sprite(bg, bank.char("mimi_spin_green"), W * 0.5, H * 0.81 - abs(math.sin(beat * math.pi)) * 45,
+                             sz * breath, squash_x=spin_sx, squash_y=1.02, angle_deg=tilt,
+                             bank=bank, cam=cam, parallax=1.45)
 
-            draw_pop_badge(bg, "GREEN!", W * 0.5, 220, f_big, (52, 186, 88))
-            draw_pop_badge(bg, "SPIN! SPIN!", W * 0.5, 365, f_sub, (96, 214, 112), scale=0.95)
-            draw_confetti_and_sparkles(bg, t, seed=50, count=22, palette=[(72, 213, 108), (180, 245, 130), (255, 235, 100)])
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_green_leaf"], layer="front", seed=51, palette=pal)
+            draw_pop_badge(bg, "GREEN!", W * 0.5, 210, f_big, (52, 186, 88), t=t, cut_t=cut_t)
+            draw_pop_badge(bg, "SPIN! SPIN!", W * 0.5, 345, f_sub, (96, 214, 112), scale=0.95, t=t, cut_t=cut_t)
+            draw_confetti_and_sparkles(bg, t, seed=50, count=24, palette=pal, cam=cam)
+            apply_cut_transition(bg, cut_t, accent_color=(165, 250, 185))
 
         else:
             # GRAND FINALE (Bars 18..22 -> 7.5s total)
-            # Fast 0.94s medley cuts (Red -> Blue -> Yellow -> Green) + 3.75s Rainbow Celebration!
             fin_t = t - 18.0 * BAR
-            if fin_t < 0.94:
-                bg = bank.bg("bg_red_apples_v", scale=1.14)
-                paste_sprite(bg, bank.char("mimi_stomp_red"), W * 0.5, H * 0.82, 860, squash_x=1.1, squash_y=0.92)
-                draw_pop_badge(bg, "RED STOMP!", W * 0.5, 250, f_big, (238, 56, 56))
-            elif fin_t < 1.88:
-                bg = bank.bg("bg_blue_sky_v", scale=1.14)
-                paste_sprite(bg, bank.char("mimi_jump_blue"), W * 0.5, H * 0.72, 860, squash_x=0.94, squash_y=1.1)
-                draw_pop_badge(bg, "BLUE JUMP!", W * 0.5, 250, f_big, (38, 152, 245))
-            elif fin_t < 2.81:
-                bg = bank.bg("bg_yellow_sun_v", scale=1.14)
-                paste_sprite(bg, bank.char("mimi_clap_yellow"), W * 0.5, H * 0.82, 860)
-                draw_pop_badge(bg, "YELLOW CLAP!", W * 0.5, 250, f_big, (245, 184, 22))
-            elif fin_t < 3.75:
-                bg = bank.bg("bg_green_meadow_v", scale=1.14)
-                tw = math.cos(fin_t * 9.0)
-                paste_sprite(bg, bank.char("mimi_spin_green"), W * 0.5, H * 0.82, 860, squash_x=math.copysign(max(0.35, abs(tw)), tw))
-                draw_pop_badge(bg, "GREEN SPIN!", W * 0.5, 250, f_big, (52, 186, 88))
+            all_props = ["prop_red_apple", "prop_blue_balloon", "prop_yellow_star", "prop_green_leaf"]
+            if fin_t < 3.75:
+                m_idx = min(3, int(fin_t / 0.9375))
+                cut_t = fin_t - m_idx * 0.9375
+                cam = smooth_camera(t, cut_t, 0.94, mode="dolly_in" if m_idx % 2 == 0 else "dolly_out")
+                configs = [
+                    ("bg_red_apples_v", "mimi_stomp_red", "RED STOMP!", (238, 56, 56), ["prop_red_apple"]),
+                    ("bg_blue_sky_v", "mimi_jump_blue", "BLUE JUMP!", (38, 152, 245), ["prop_blue_balloon"]),
+                    ("bg_yellow_sun_v", "mimi_clap_yellow", "YELLOW CLAP!", (245, 184, 22), ["prop_yellow_star"]),
+                    ("bg_green_meadow_v", "mimi_spin_green", "GREEN SPIN!", (52, 186, 88), ["prop_green_leaf"]),
+                ]
+                bg_n, pose_n, lbl, col, pr = configs[m_idx]
+                bg = bank.bg_with_camera(bg_n, cam, t)
+                draw_parallax_floating_layer(bg, bank, cam, t, pr, layer="back", seed=60 + m_idx)
+                tw = math.cos(fin_t * 9.0) if m_idx == 3 else 1.0
+                sx = math.copysign(max(0.35, abs(tw)), tw) if m_idx == 3 else 1.0
+                paste_sprite(bg, bank.char(pose_n), W * 0.5, H * (0.74 if m_idx == 1 else 0.82), 820 * breath,
+                             squash_x=sx, bank=bank, cam=cam, parallax=1.45)
+                draw_parallax_floating_layer(bg, bank, cam, t, pr, layer="front", seed=60 + m_idx)
+                draw_pop_badge(bg, lbl, W * 0.5, 235, f_big, col, t=t, cut_t=cut_t)
+                apply_cut_transition(bg, cut_t, trans_dur=0.16, accent_color=(255, 255, 255))
             else:
-                # Grand Rainbow Celebration Finale (2 cuts inside 3.75s)
-                bg = bank.bg("bg_park_rainbow_v", scale=1.04 + 0.12 * ((fin_t - 3.75) / 3.75))
-                bounce = abs(math.sin(beat * math.pi)) * 65
+                cut_t = fin_t - 3.75
+                cam = smooth_camera(t, cut_t, 3.75, mode="dolly_in")
+                bg = bank.bg_with_camera("bg_park_rainbow_v", cam, t)
+                draw_parallax_floating_layer(bg, bank, cam, t, all_props, layer="back", seed=90)
+                bounce = abs(math.sin(beat * math.pi)) * 68
                 pose = "mimi_jump_blue" if fin_t < 5.6 else "mimi_happy_wave"
-                paste_sprite(bg, bank.char(pose), W * 0.5, H * 0.82 - bounce, 820, angle_deg=math.sin(beat * math.pi) * 7)
-                # All 4 colorful props orbiting happily!
-                props = [("prop_red_apple", 0.16, 0.42), ("prop_blue_balloon", 0.84, 0.40), ("prop_yellow_star", 0.20, 0.62), ("prop_green_leaf", 0.82, 0.62)]
-                for idx, (pname, px, py) in enumerate(props):
-                    paste_sprite(bg, bank.char(pname), W * px, H * py + math.sin(t * 5 + idx) * 28, 185, anchor="center", draw_shadow=False, angle_deg=math.sin(t * 4 + idx) * 18)
+                paste_sprite(bg, bank.char(pose), W * 0.5, H * 0.81 - bounce, 790 * breath,
+                             angle_deg=math.sin(beat * math.pi) * 8, bank=bank, cam=cam, parallax=1.45)
+                draw_parallax_floating_layer(bg, bank, cam, t, all_props, layer="front", seed=90)
                 label = "DANCE WITH ME!" if fin_t < 5.6 else "YAY! GOOD JOB!"
                 col = (255, 86, 120) if fin_t < 5.6 else (72, 198, 92)
-                draw_pop_badge(bg, label, W * 0.5, 250, f_big, col)
+                draw_pop_badge(bg, label, W * 0.5, 235, f_big, col, t=t, cut_t=cut_t)
+                apply_cut_transition(bg, cut_t, trans_dur=0.20, accent_color=(255, 240, 180))
 
-            draw_confetti_and_sparkles(bg, t, seed=99, count=36)
+            draw_confetti_and_sparkles(bg, t, seed=99, count=34, cam=cam)
 
         writer.write(bg)
 
@@ -443,5 +419,8 @@ def render_video():
 
 
 if __name__ == "__main__":
-    build_audio()
+    if not os.path.exists(OUT_WAV) or os.path.getsize(OUT_WAV) < 1_000_000:
+        build_audio()
+    else:
+        print(f"[Short] Reusing existing audio: {OUT_WAV}")
     render_video()

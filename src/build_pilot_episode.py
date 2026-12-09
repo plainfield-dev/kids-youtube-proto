@@ -37,10 +37,13 @@ from audio_engine import (
 from video_engine import (
     AssetBank,
     VideoPipeWriter,
+    smooth_camera,
     paste_sprite,
+    draw_parallax_floating_layer,
     draw_pop_badge,
     draw_confetti_and_sparkles,
     draw_stomp_burst,
+    apply_cut_transition,
 )
 
 REPO_DIR = "/home/antigravity/plainfield-dev/kids-youtube-proto"
@@ -732,80 +735,97 @@ def build_audio():
 
 
 # ---------------------------------------------------------------------------
-# Frame Renderer (Dynamic <= 2.5s shot cuts across all 12 minutes!)
+# Frame Renderer (5-Layer Parallax + Continuous Eased Camera + Full 24fps!)
 # ---------------------------------------------------------------------------
-def _ps(canvas, sprite, cx, cy, height_px, **kw):
-    s = canvas.size[1] / 1080.0
-    return paste_sprite(canvas, sprite, cx, cy, height_px * s, **kw)
-
-
-def _badge(canvas, text, cx, cy, font, bg_color, **kw):
-    s = canvas.size[1] / 1080.0
-    return draw_pop_badge(canvas, text, cx, cy * s, font, bg_color, **kw)
-
-
-def _stomp_ring(canvas, cx, cy, progress, color=(255, 80, 80)):
-    return draw_stomp_burst(canvas, cx, cy, progress, color)
+CAM_MODES = ["dolly_in", "pan_right", "dolly_out", "pan_left", "closeup_rise"]
 
 
 def render_frame(bank: AssetBank, t: float, f_big, f_sub, f_num):
-    """Render a single frame scaled cleanly to bank.(w,h) at timestamp t (0..720s)."""
+    """Render a single 24fps frame with 5-layer depth parallax & continuous eased camera."""
     S = H / 1080.0
     paste_sprite_orig = globals()["paste_sprite"]
     draw_pop_badge_orig = globals()["draw_pop_badge"]
 
-    def paste_sprite(canvas, sprite, cx, cy, height_px, **kw):
-        return paste_sprite_orig(canvas, sprite, cx, cy, height_px * S, **kw)
+    # Determine continuous 2.5s cut clock so camera & transitions never freeze
+    cut_dur = 2.5
+    cut_idx = int(t / cut_dur)
+    cut_t = t - cut_idx * cut_dur
+    cam = smooth_camera(t, cut_t, cut_dur, mode=CAM_MODES[cut_idx % len(CAM_MODES)])
 
-    def draw_pop_badge(canvas, text, cx, cy, font, bg_color, **kw):
-        return draw_pop_badge_orig(canvas, text, cx, cy * S, font, bg_color, **kw)
-
-    # Global beat pulse
     beat_p = (t * 2.1) % 1.0
     bounce_g = abs(math.sin(t * 2.1 * math.pi)) * S
+    breath = 1.0 + 0.022 * math.sin(t * 4.0)
+
+    def ps(canvas, sprite, cx, cy, height_px, **kw):
+        kw.setdefault("bank", bank)
+        kw.setdefault("cam", cam)
+        kw.setdefault("parallax", 1.42)
+        return paste_sprite_orig(canvas, sprite, cx, cy, height_px * S * breath, **kw)
+
+    def badge(canvas, text, cx, cy, font, bg_color, **kw):
+        kw.setdefault("t", t)
+        kw.setdefault("cut_t", cut_t)
+        return draw_pop_badge_orig(canvas, text, cx, cy * S, font, bg_color, **kw)
+
+    all_props = ["prop_red_apple", "prop_blue_balloon", "prop_yellow_star", "prop_green_leaf"]
+
+    def finish_scene(bg, props, seed, palette=None, accent=(255, 250, 210)):
+        draw_parallax_floating_layer(bg, bank, cam, t, props, layer="front", seed=seed, palette=palette)
+        draw_confetti_and_sparkles(bg, t, seed=seed + 50, count=20, palette=palette, cam=cam)
+        apply_cut_transition(bg, cut_t, trans_dur=0.20, accent_color=accent)
+        return bg
 
     # =========================================================================
-    # 0:00 - 0:30  COLD-OPEN HIGHLIGHT PREVIEW (2.5s dynamic cuts!)
+    # 0:00 - 0:30  COLD-OPEN HIGHLIGHT PREVIEW
     # =========================================================================
     if t < 30.0:
         cut = int(t / 2.5) % 6
-        lt = t % 2.5
         if cut == 0:
-            bg = bank.bg("bg_park_rainbow_h", scale=1.04 + 0.08 * (lt / 2.5))
-            paste_sprite(bg, bank.char("mimi_jump_blue"), W * 0.36, H * 0.88 - bounce_g * 120, 520, angle_deg=math.sin(t * 6) * 8)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 120, 540, flip_x=True, angle_deg=-math.sin(t * 6) * 8)
-            draw_pop_badge(bg, "RAINBOW PLAYTIME!", W * 0.5, 145, f_big, (255, 86, 120))
+            bg = bank.bg_with_camera("bg_park_rainbow_h", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, all_props, layer="back", seed=1)
+            ps(bg, bank.char("mimi_jump_blue"), W * 0.36, H * 0.89 - bounce_g * 95, 500, angle_deg=math.sin(t * 6) * 8)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.89 - bounce_g * 95, 520, flip_x=True, angle_deg=-math.sin(t * 6) * 8)
+            finish_scene(bg, all_props, seed=1)
+            badge(bg, "RAINBOW PLAYTIME!", W * 0.5, 118, f_big, (255, 86, 120))
         elif cut == 1:
-            bg = bank.bg("bg_red_world_h", scale=1.10)
-            draw_stomp_burst(bg, W * 0.38, H * 0.88, beat_p, (255, 65, 65))
-            paste_sprite(bg, bank.char("mimi_stomp_red"), W * 0.38, H * 0.88, 560, squash_x=1.12, squash_y=0.90)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.66, H * 0.88 - bounce_g * 90, 520, flip_x=True)
-            paste_sprite(bg, bank.char("prop_red_apple"), W * 0.16, H * 0.42, 180, anchor="center", draw_shadow=False)
-            draw_pop_badge(bg, "COLORS DANCE!", W * 0.5, 145, f_big, (238, 56, 56))
+            bg = bank.bg_with_camera("bg_red_world_h", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_red_apple"], layer="back", seed=2)
+            draw_stomp_burst(bg, W * 0.38, H * 0.89, beat_p, (255, 65, 65), cam=cam)
+            ps(bg, bank.char("mimi_stomp_red"), W * 0.38, H * 0.89, 530, squash_x=1.12, squash_y=0.90)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.65, H * 0.89 - bounce_g * 75, 510, flip_x=True)
+            finish_scene(bg, ["prop_red_apple"], seed=2, accent=(255, 165, 165))
+            badge(bg, "COLORS DANCE!", W * 0.5, 118, f_big, (238, 56, 56))
         elif cut == 2:
-            bg = bank.bg("bg_numbers_meadow_h", scale=1.08)
-            paste_sprite(bg, bank.char("mimi_happy_wave"), W * 0.24, H * 0.88 - bounce_g * 40, 480)
-            paste_sprite(bg, bank.char("bobo_happy_wave"), W * 0.76, H * 0.88 - bounce_g * 40, 500, flip_x=True)
+            bg = bank.bg_with_camera("bg_numbers_meadow_h", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_yellow_star"], layer="back", seed=3)
+            ps(bg, bank.char("mimi_happy_wave"), W * 0.24, H * 0.89 - bounce_g * 35, 470)
+            ps(bg, bank.char("bobo_happy_wave"), W * 0.76, H * 0.89 - bounce_g * 35, 490, flip_x=True)
             for ni in range(5):
-                paste_sprite(bg, bank.char("prop_yellow_star"), W * (0.34 + ni * 0.08), H * 0.48 - abs(math.sin(t * 5 + ni)) * 40, 150, anchor="center", draw_shadow=False)
-            draw_pop_badge(bg, "COUNT 1 - 2 - 3 - 4 - 5!", W * 0.5, 145, f_big, (245, 168, 22))
+                ps(bg, bank.char("prop_yellow_star"), W * (0.34 + ni * 0.08), H * 0.52 - abs(math.sin(t * 5 + ni)) * 35 * S, 145, anchor="center", draw_shadow=False, parallax=1.55)
+            finish_scene(bg, ["prop_yellow_star"], seed=3, accent=(255, 240, 150))
+            badge(bg, "COUNT 1 - 2 - 3 - 4 - 5!", W * 0.5, 118, f_big, (245, 168, 22))
         elif cut == 3:
-            bg = bank.bg("bg_animals_farm_h", scale=1.08)
-            paste_sprite(bg, bank.char("animal_puppy"), W * 0.24, H * 0.88 - bounce_g * 50, 430)
-            paste_sprite(bg, bank.char("animal_frog"), W * 0.50, H * 0.88 - bounce_g * 110, 400)
-            paste_sprite(bg, bank.char("animal_bird"), W * 0.76, H * 0.52 + math.sin(t * 6) * 45, 340, anchor="center", draw_shadow=False)
-            draw_pop_badge(bg, "ANIMAL FRIENDS!", W * 0.5, 145, f_big, (52, 186, 88))
+            bg = bank.bg_with_camera("bg_animals_farm_h", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_green_leaf"], layer="back", seed=4)
+            ps(bg, bank.char("animal_puppy"), W * 0.24, H * 0.89 - bounce_g * 45, 420)
+            ps(bg, bank.char("animal_frog"), W * 0.50, H * 0.89 - bounce_g * 90, 390)
+            ps(bg, bank.char("animal_bird"), W * 0.76, H * 0.52 + math.sin(t * 6) * 40 * S, 330, anchor="center", draw_shadow=False)
+            finish_scene(bg, ["prop_green_leaf"], seed=4, accent=(165, 250, 185))
+            badge(bg, "ANIMAL FRIENDS!", W * 0.5, 118, f_big, (52, 186, 88))
         elif cut == 4:
-            bg = bank.bg("bg_body_stage_h", scale=1.10)
-            paste_sprite(bg, bank.char("mimi_clap_yellow"), W * 0.36, H * 0.88, 520, angle_deg=math.sin(t * 8) * 10)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 70, 540, flip_x=True)
-            draw_pop_badge(bg, "MOVE YOUR BODY!", W * 0.5, 145, f_big, (38, 152, 245))
+            bg = bank.bg_with_camera("bg_body_stage_h", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_yellow_star", "prop_blue_balloon"], layer="back", seed=5)
+            ps(bg, bank.char("mimi_clap_yellow"), W * 0.36, H * 0.89, 500, angle_deg=math.sin(t * 8) * 10)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.89 - bounce_g * 65, 520, flip_x=True)
+            finish_scene(bg, ["prop_yellow_star"], seed=5, accent=(165, 225, 255))
+            badge(bg, "MOVE YOUR BODY!", W * 0.5, 118, f_big, (38, 152, 245))
         else:
-            bg = bank.bg("bg_park_rainbow_h", scale=1.12)
-            paste_sprite(bg, bank.char("mimi_surprised_excited"), W * 0.36, H * 0.90, 560, angle_deg=math.sin(t * 8) * 6)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.90 - bounce_g * 80, 580, flip_x=True)
-            draw_pop_badge(bg, "LET'S PLAY!", W * 0.5, 145, f_big, (165, 86, 245))
-        draw_confetti_and_sparkles(bg, t, seed=1, count=28)
+            bg = bank.bg_with_camera("bg_park_rainbow_h", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, all_props, layer="back", seed=6)
+            ps(bg, bank.char("mimi_surprised_excited"), W * 0.36, H * 0.90, 530, angle_deg=math.sin(t * 8) * 6)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.90 - bounce_g * 70, 550, flip_x=True)
+            finish_scene(bg, all_props, seed=6)
+            badge(bg, "LET'S PLAY!", W * 0.5, 118, f_big, (165, 86, 245))
         return bg
 
     # =========================================================================
@@ -815,19 +835,18 @@ def render_frame(bank: AssetBank, t: float, f_big, f_sub, f_num):
         lt = t - 30.0
         cut = int(lt / 2.5) % 4
         mimi_talk = (lt < 5.0) or (10.0 <= lt < 15.0) or (20.0 <= lt < 25.0) or (lt >= 30.0)
+        bg = bank.bg_with_camera("bg_park_rainbow_h", cam, t)
+        draw_parallax_floating_layer(bg, bank, cam, t, all_props, layer="back", seed=12)
         if cut == 1:
-            bg = bank.bg("bg_park_rainbow_h", scale=1.16, pan_x=-0.18)
-            paste_sprite(bg, bank.char("mimi_happy_wave" if lt < 20 else "mimi_surprised_excited"), W * 0.45, H * 0.92, 650 + (30 if mimi_talk else 0) * bounce_g)
+            ps(bg, bank.char("mimi_happy_wave" if lt < 20 else "mimi_surprised_excited"), W * 0.48, H * 0.91, 600 + (26 if mimi_talk else 0) * bounce_g / max(0.1, S))
         elif cut == 2:
-            bg = bank.bg("bg_park_rainbow_h", scale=1.16, pan_x=0.18)
-            paste_sprite(bg, bank.char("bobo_happy_wave" if lt < 25 else "bobo_dance_excited"), W * 0.55, H * 0.92, 660 + (30 if not mimi_talk else 0) * bounce_g, flip_x=True)
+            ps(bg, bank.char("bobo_happy_wave" if lt < 25 else "bobo_dance_excited"), W * 0.52, H * 0.91, 610 + (26 if not mimi_talk else 0) * bounce_g / max(0.1, S), flip_x=True)
         else:
-            bg = bank.bg("bg_park_rainbow_h", scale=1.04 + 0.04 * (cut == 3))
-            paste_sprite(bg, bank.char("mimi_happy_wave"), W * 0.34, H * 0.88 - (bounce_g * 45 if mimi_talk else 0), 530)
-            paste_sprite(bg, bank.char("bobo_happy_wave"), W * 0.66, H * 0.88 - (bounce_g * 45 if not mimi_talk else 0), 550, flip_x=True)
+            ps(bg, bank.char("mimi_happy_wave"), W * 0.34, H * 0.89 - (bounce_g * 40 if mimi_talk else 0), 510)
+            ps(bg, bank.char("bobo_happy_wave"), W * 0.66, H * 0.89 - (bounce_g * 40 if not mimi_talk else 0), 530, flip_x=True)
+        finish_scene(bg, all_props, seed=12)
         banner = "HI! MIMI & BOBO!" if lt < 15 else ("LOOK! RAINBOW COLORS!" if lt < 28 else "LET'S DANCE!")
-        draw_pop_badge(bg, banner, W * 0.5, 130, f_sub, (255, 118, 66))
-        draw_confetti_and_sparkles(bg, t, seed=2, count=16)
+        badge(bg, banner, W * 0.5, 118, f_sub, (255, 118, 66))
         return bg
 
     # =========================================================================
@@ -836,56 +855,60 @@ def render_frame(bank: AssetBank, t: float, f_big, f_sub, f_num):
     if t < 180.0:
         lt = t - 70.0
         c1_bar = lt / (4.0 * 60.0 / 122.18)
-        sub_cut = int(lt / 2.4) % 3
+        sub_cut = int(lt / 2.5) % 3
         if c1_bar < 4:
-            bg = bank.bg("bg_park_rainbow_h", scale=1.05 + 0.08 * (sub_cut == 1))
-            paste_sprite(bg, bank.char("mimi_happy_wave"), W * 0.35, H * 0.88 - bounce_g * 60, 520)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.65, H * 0.88 - bounce_g * 60, 540, flip_x=True)
-            draw_pop_badge(bg, "COLORS DANCE!", W * 0.5, 135, f_big, (255, 86, 120))
+            bg = bank.bg_with_camera("bg_park_rainbow_h", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, all_props, layer="back", seed=20)
+            ps(bg, bank.char("mimi_happy_wave"), W * 0.35, H * 0.89 - bounce_g * 55, 510)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.65, H * 0.89 - bounce_g * 55, 530, flip_x=True)
+            finish_scene(bg, all_props, seed=20)
+            badge(bg, "COLORS DANCE!", W * 0.5, 118, f_big, (255, 86, 120))
         elif c1_bar < 12:
-            # RED / STOMP
             stomp_h = math.exp(-beat_p * 7.0)
-            bg = bank.bg("bg_red_world_h", scale=1.04 + (0.14 if sub_cut == 1 else 0.04 * stomp_h), pan_x=(-0.12 if sub_cut == 2 else 0.0))
-            draw_stomp_burst(bg, W * 0.36, H * 0.88, beat_p, (255, 65, 65))
-            draw_stomp_burst(bg, W * 0.64, H * 0.88, beat_p, (255, 65, 65))
-            sz = 640 if sub_cut == 1 else 530
-            paste_sprite(bg, bank.char("mimi_stomp_red"), W * 0.36, H * 0.88, sz, squash_x=1 + 0.14 * stomp_h, squash_y=1 - 0.12 * stomp_h, flip_x=(int(t * 2) % 2 == 1))
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - (1 - stomp_h) * 40, sz, flip_x=True)
-            for i in range(2):
-                paste_sprite(bg, bank.char("prop_red_apple"), W * (0.14 + i * 0.72), H * 0.42 - bounce_g * 45, 180, anchor="center", draw_shadow=False)
-            draw_pop_badge(bg, "RED! STOMP! STOMP!", W * 0.5, 135, f_big, (238, 56, 56))
+            cam.shake_y = stomp_h * 16.0 * S * math.sin(beat_p * 26.0)
+            pal = [(255, 70, 70), (255, 190, 90), (255, 130, 140)]
+            bg = bank.bg_with_camera("bg_red_world_h", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_red_apple"], layer="back", seed=21, palette=pal)
+            draw_stomp_burst(bg, W * 0.36, H * 0.89, beat_p, (255, 65, 65), cam=cam)
+            draw_stomp_burst(bg, W * 0.64, H * 0.89, beat_p, (255, 65, 65), cam=cam)
+            sz = 560 if sub_cut == 1 else 505
+            ps(bg, bank.char("mimi_stomp_red"), W * 0.36, H * 0.89, sz, squash_x=1 + 0.14 * stomp_h, squash_y=1 - 0.12 * stomp_h, flip_x=(int(t * 2) % 2 == 1))
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.89 - (1 - stomp_h) * 35 * S, sz, flip_x=True)
+            finish_scene(bg, ["prop_red_apple"], seed=21, palette=pal, accent=(255, 160, 160))
+            badge(bg, "RED! STOMP! STOMP!", W * 0.5, 118, f_big, (238, 56, 56))
         elif c1_bar < 20:
-            # BLUE / JUMP
-            bg = bank.bg("bg_blue_world_h", scale=1.04 + (0.14 if sub_cut == 1 else 0.0), pan_y=-0.12 * bounce_g)
-            sz = 620 if sub_cut == 1 else 520
-            paste_sprite(bg, bank.char("mimi_jump_blue"), W * 0.36, H * 0.88 - bounce_g * 220, sz, squash_x=1.08 - 0.14 * bounce_g, squash_y=0.90 + 0.18 * bounce_g)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 200, sz, flip_x=True)
-            for i in range(2):
-                paste_sprite(bg, bank.char("prop_blue_balloon"), W * (0.14 + i * 0.72), H * 0.38 + math.sin(t * 3 + i) * 35, 220, anchor="center", draw_shadow=False)
-            draw_pop_badge(bg, "BLUE! JUMP! HIGH!", W * 0.5, 135, f_big, (38, 152, 245))
+            # BLUE / JUMP — carefully tuned height so ears NEVER overlap top badge!
+            cam.pan_y -= 0.08 * (bounce_g / max(0.1, S))
+            pal = [(56, 182, 255), (155, 230, 255), (255, 255, 255)]
+            bg = bank.bg_with_camera("bg_blue_world_h", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_blue_balloon"], layer="back", seed=22, palette=pal)
+            sz = 510 if sub_cut == 1 else 470
+            ps(bg, bank.char("mimi_jump_blue"), W * 0.36, H * 0.90 - bounce_g * 125, sz, squash_x=1.08 - 0.14 * (bounce_g / max(0.1, S)), squash_y=0.92 + 0.14 * (bounce_g / max(0.1, S)))
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.90 - bounce_g * 115, sz, flip_x=True)
+            finish_scene(bg, ["prop_blue_balloon"], seed=22, palette=pal, accent=(165, 230, 255))
+            badge(bg, "BLUE! JUMP! HIGH!", W * 0.5, 108, f_big, (38, 152, 245))
         elif c1_bar < 28:
-            # YELLOW / CLAP
             clap_p = math.exp(-beat_p * 8.0)
-            bg = bank.bg("bg_yellow_world_h", scale=1.04 + (0.14 if sub_cut == 1 else 0.0))
-            sz = 630 if sub_cut == 1 else 530
-            paste_sprite(bg, bank.char("mimi_clap_yellow"), W * 0.36, H * 0.88, sz * (1 + 0.06 * clap_p), angle_deg=math.sin(t * 6) * 9)
-            paste_sprite(bg, bank.char("bobo_happy_wave"), W * 0.64, H * 0.88, sz * (1 + 0.06 * clap_p), flip_x=True, angle_deg=-math.sin(t * 6) * 9)
-            for i in range(2):
-                paste_sprite(bg, bank.char("prop_yellow_star"), W * (0.14 + i * 0.72), H * 0.42, 190 * (1 + 0.15 * clap_p), anchor="center", draw_shadow=False, angle_deg=t * 70 * (1 if i == 0 else -1))
-            draw_pop_badge(bg, "YELLOW! CLAP! CLAP!", W * 0.5, 135, f_big, (245, 184, 22))
+            pal = [(255, 212, 59), (255, 169, 77), (255, 248, 185)]
+            bg = bank.bg_with_camera("bg_yellow_world_h", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_yellow_star"], layer="back", seed=23, palette=pal)
+            sz = 550 if sub_cut == 1 else 500
+            ps(bg, bank.char("mimi_clap_yellow"), W * 0.36, H * 0.89, sz * (1 + 0.06 * clap_p), angle_deg=math.sin(t * 6) * 9)
+            ps(bg, bank.char("bobo_happy_wave"), W * 0.64, H * 0.89, sz * (1 + 0.06 * clap_p), flip_x=True, angle_deg=-math.sin(t * 6) * 9)
+            finish_scene(bg, ["prop_yellow_star"], seed=23, palette=pal, accent=(255, 240, 150))
+            badge(bg, "YELLOW! CLAP! CLAP!", W * 0.5, 118, f_big, (245, 184, 22))
         elif c1_bar < 36:
-            # GREEN / SPIN
-            tw = math.cos(t * math.pi * 2.2)
+            tw = math.cos(t * math.pi * 2.3)
             sx = math.copysign(max(0.30, abs(tw)), tw)
-            bg = bank.bg("bg_green_world_h", scale=1.04 + (0.14 if sub_cut == 1 else 0.0))
-            sz = 620 if sub_cut == 1 else 520
-            paste_sprite(bg, bank.char("mimi_spin_green"), W * 0.36, H * 0.88 - bounce_g * 40, sz, squash_x=sx, angle_deg=math.sin(t * 6) * 10)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 40, sz, squash_x=-sx, angle_deg=-math.sin(t * 6) * 10)
-            for i in range(2):
-                paste_sprite(bg, bank.char("prop_green_leaf"), W * (0.14 + i * 0.72), H * 0.42 + math.sin(t * 4 + i) * 30, 180, anchor="center", draw_shadow=False, angle_deg=t * 120)
-            draw_pop_badge(bg, "GREEN! SPIN! SPIN!", W * 0.5, 135, f_big, (52, 186, 88))
+            pal = [(72, 213, 108), (170, 245, 130), (255, 235, 110)]
+            bg = bank.bg_with_camera("bg_green_world_h", cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_green_leaf"], layer="back", seed=24, palette=pal)
+            sz = 545 if sub_cut == 1 else 500
+            ps(bg, bank.char("mimi_spin_green"), W * 0.36, H * 0.89 - bounce_g * 38, sz, squash_x=sx, angle_deg=math.sin(t * 6) * 10)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.89 - bounce_g * 38, sz, squash_x=-sx, angle_deg=-math.sin(t * 6) * 10)
+            finish_scene(bg, ["prop_green_leaf"], seed=24, palette=pal, accent=(165, 250, 185))
+            badge(bg, "GREEN! SPIN! SPIN!", W * 0.5, 118, f_big, (52, 186, 88))
         elif c1_bar < 44:
-            # COLOR QUIZ (4 questions x 2 bars each!)
             q = min(3, int((c1_bar - 36) / 2))
             q_sub = (c1_bar - 36) % 2.0
             q_data = [
@@ -894,43 +917,34 @@ def render_frame(bank: AssetBank, t: float, f_big, f_sub, f_num):
                 ("bg_yellow_world_h", "prop_yellow_star", "YELLOW!", (245, 184, 22)),
                 ("bg_green_world_h", "prop_green_leaf", "GREEN!", (52, 186, 88)),
             ][q]
-            bg = bank.bg(q_data[0], scale=1.08 + 0.08 * (q_sub > 1.0))
-            paste_sprite(bg, bank.char("mimi_surprised_excited" if q_sub < 1.0 else "mimi_happy_wave"), W * 0.24, H * 0.88, 490)
-            paste_sprite(bg, bank.char("bobo_happy_wave" if q_sub < 1.0 else "bobo_dance_excited"), W * 0.76, H * 0.88, 510, flip_x=True)
-            prop_sz = 320 if q_sub < 1.0 else 410
-            paste_sprite(bg, bank.char(q_data[1]), W * 0.50, H * 0.56, prop_sz, anchor="center", draw_shadow=False, angle_deg=math.sin(t * 7) * 12)
+            bg = bank.bg_with_camera(q_data[0], cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, [q_data[1]], layer="back", seed=25 + q)
+            ps(bg, bank.char("mimi_surprised_excited" if q_sub < 1.0 else "mimi_happy_wave"), W * 0.24, H * 0.89, 480)
+            ps(bg, bank.char("bobo_happy_wave" if q_sub < 1.0 else "bobo_dance_excited"), W * 0.76, H * 0.89, 500, flip_x=True)
+            prop_sz = 300 if q_sub < 1.0 else 380
+            ps(bg, bank.char(q_data[1]), W * 0.50, H * 0.58, prop_sz, anchor="center", draw_shadow=False, angle_deg=math.sin(t * 7) * 14, parallax=1.60)
+            finish_scene(bg, [q_data[1]], seed=25 + q)
             label = "WHAT COLOR?" if q_sub < 1.0 else q_data[2]
-            draw_pop_badge(bg, label, W * 0.5, 135, f_big, (130, 88, 225) if q_sub < 1.0 else q_data[3])
+            badge(bg, label, W * 0.5, 118, f_big, (130, 88, 225) if q_sub < 1.0 else q_data[3])
         else:
-            # DUET FINALE!
             f_cut = int(lt / 1.8) % 5
-            if f_cut == 0:
-                bg = bank.bg("bg_red_world_h", scale=1.10)
-                paste_sprite(bg, bank.char("mimi_stomp_red"), W * 0.36, H * 0.88, 550)
-                paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88, 550, flip_x=True)
-                draw_pop_badge(bg, "RED STOMP!", W * 0.5, 135, f_big, (238, 56, 56))
-            elif f_cut == 1:
-                bg = bank.bg("bg_blue_world_h", scale=1.10)
-                paste_sprite(bg, bank.char("mimi_jump_blue"), W * 0.36, H * 0.78, 550)
-                paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.78, 550, flip_x=True)
-                draw_pop_badge(bg, "BLUE JUMP!", W * 0.5, 135, f_big, (38, 152, 245))
-            elif f_cut == 2:
-                bg = bank.bg("bg_yellow_world_h", scale=1.10)
-                paste_sprite(bg, bank.char("mimi_clap_yellow"), W * 0.36, H * 0.88, 550)
-                paste_sprite(bg, bank.char("bobo_happy_wave"), W * 0.64, H * 0.88, 550, flip_x=True)
-                draw_pop_badge(bg, "YELLOW CLAP!", W * 0.5, 135, f_big, (245, 184, 22))
-            elif f_cut == 3:
-                bg = bank.bg("bg_green_world_h", scale=1.10)
-                tw = math.cos(t * 7.0)
-                paste_sprite(bg, bank.char("mimi_spin_green"), W * 0.36, H * 0.88, 550, squash_x=math.copysign(max(0.35, abs(tw)), tw))
-                paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88, 550, squash_x=-math.copysign(max(0.35, abs(tw)), tw))
-                draw_pop_badge(bg, "GREEN SPIN!", W * 0.5, 135, f_big, (52, 186, 88))
-            else:
-                bg = bank.bg("bg_park_rainbow_h", scale=1.08)
-                paste_sprite(bg, bank.char("mimi_happy_wave"), W * 0.36, H * 0.88 - bounce_g * 70, 560)
-                paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 70, 580, flip_x=True)
-                draw_pop_badge(bg, "YAY! RAINBOW DANCE!", W * 0.5, 135, f_big, (255, 86, 120))
-        draw_confetti_and_sparkles(bg, t, seed=3, count=22)
+            f_cfgs = [
+                ("bg_red_world_h", "mimi_stomp_red", "bobo_dance_excited", "RED STOMP!", (238, 56, 56), ["prop_red_apple"]),
+                ("bg_blue_world_h", "mimi_jump_blue", "bobo_dance_excited", "BLUE JUMP!", (38, 152, 245), ["prop_blue_balloon"]),
+                ("bg_yellow_world_h", "mimi_clap_yellow", "bobo_happy_wave", "YELLOW CLAP!", (245, 184, 22), ["prop_yellow_star"]),
+                ("bg_green_world_h", "mimi_spin_green", "bobo_dance_excited", "GREEN SPIN!", (52, 186, 88), ["prop_green_leaf"]),
+                ("bg_park_rainbow_h", "mimi_happy_wave", "bobo_dance_excited", "YAY! RAINBOW DANCE!", (255, 86, 120), all_props),
+            ]
+            bg_n, p1, p2, lbl, col, pr = f_cfgs[f_cut]
+            bg = bank.bg_with_camera(bg_n, cam, t)
+            draw_parallax_floating_layer(bg, bank, cam, t, pr, layer="back", seed=29 + f_cut)
+            tw = math.cos(t * 7.5) if f_cut == 3 else 1.0
+            sx1 = math.copysign(max(0.35, abs(tw)), tw) if f_cut == 3 else 1.0
+            y_off = bounce_g * 95 if f_cut in (1, 4) else 0
+            ps(bg, bank.char(p1), W * 0.36, H * 0.89 - y_off, 515, squash_x=sx1)
+            ps(bg, bank.char(p2), W * 0.64, H * 0.89 - y_off, 535, flip_x=(f_cut != 3), squash_x=(-sx1 if f_cut == 3 else 1.0))
+            finish_scene(bg, pr, seed=29 + f_cut)
+            badge(bg, lbl, W * 0.5, 118, f_big, col)
         return bg
 
     # =========================================================================
@@ -938,80 +952,84 @@ def render_frame(bank: AssetBank, t: float, f_big, f_sub, f_num):
     # =========================================================================
     if t < 215.0:
         lt = t - 180.0
-        cut = int(lt / 2.5) % 3
-        bg = bank.bg("bg_numbers_meadow_h", scale=1.04 + 0.08 * (cut == 1), pan_y=-0.10 if cut == 1 else 0.0)
-        # Falling shiny stars & balloons surprise!
+        bg = bank.bg_with_camera("bg_numbers_meadow_h", cam, t)
+        draw_parallax_floating_layer(bg, bank, cam, t, ["prop_yellow_star", "prop_blue_balloon"], layer="back", seed=35)
         for fi in range(5):
             px = W * (0.16 + fi * 0.17)
-            py = ((lt * 140 + fi * 210) % (H * 0.72)) + 80
+            py = ((lt * 130 * S + fi * 190 * S) % (H * 0.72)) + 80 * S
             p_img = bank.char("prop_yellow_star" if fi % 2 == 0 else "prop_blue_balloon")
-            paste_sprite(bg, p_img, px, py, 165, anchor="center", draw_shadow=False, angle_deg=math.sin(t * 4 + fi) * 20)
-        paste_sprite(bg, bank.char("mimi_surprised_excited" if lt < 18 else "mimi_happy_wave"), W * 0.34, H * 0.90, 540)
-        paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.66, H * 0.90 - bounce_g * 55, 560, flip_x=True)
-        draw_pop_badge(bg, "WHOA! LOOK UP!" if lt < 15 else "LET'S COUNT 1 TO 5!", W * 0.5, 130, f_big, (255, 152, 38))
-        draw_confetti_and_sparkles(bg, t, seed=4, count=26)
+            ps(bg, p_img, px, py, 160, anchor="center", draw_shadow=False, angle_deg=math.sin(t * 4 + fi) * 22, parallax=1.55)
+        ps(bg, bank.char("mimi_surprised_excited" if lt < 18 else "mimi_happy_wave"), W * 0.34, H * 0.90, 515)
+        ps(bg, bank.char("bobo_dance_excited"), W * 0.66, H * 0.90 - bounce_g * 50, 535, flip_x=True)
+        finish_scene(bg, ["prop_yellow_star", "prop_blue_balloon"], seed=35)
+        badge(bg, "WHOA! LOOK UP!" if lt < 15 else "LET'S COUNT 1 TO 5!", W * 0.5, 118, f_big, (255, 152, 38))
         return bg
 
     # =========================================================================
-    # 3:35 - 5:55  CORNER 2: COUNT 1 TO 5 PLAYGROUND SONG (140s -> 70 bars @ 2s/bar)
+    # 3:35 - 5:55  CORNER 2: COUNT 1 TO 5 PLAYGROUND SONG (140s)
     # =========================================================================
     if t < 355.0:
         lt = t - 215.0
         bar = lt / 2.0
-        cut = int(lt / 2.4) % 3
-        bg = bank.bg("bg_numbers_meadow_h", scale=1.04 + (0.12 if cut == 1 else 0.0), pan_x=(0.10 if cut == 2 else 0.0))
+        bg = bank.bg_with_camera("bg_numbers_meadow_h", cam, t)
 
         if bar < 4:
-            paste_sprite(bg, bank.char("mimi_happy_wave"), W * 0.35, H * 0.88 - bounce_g * 50, 520)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.65, H * 0.88 - bounce_g * 50, 540, flip_x=True)
-            draw_pop_badge(bg, "COUNT 1 TO 5!", W * 0.5, 135, f_big, (255, 138, 38))
+            draw_parallax_floating_layer(bg, bank, cam, t, all_props, layer="back", seed=40)
+            ps(bg, bank.char("mimi_happy_wave"), W * 0.35, H * 0.89 - bounce_g * 45, 505)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.65, H * 0.89 - bounce_g * 45, 525, flip_x=True)
+            finish_scene(bg, all_props, seed=40)
+            badge(bg, "COUNT 1 TO 5!", W * 0.5, 118, f_big, (255, 138, 38))
         elif bar < 16:
-            # Apples 1..5
             n_show = min(5, max(1, int((bar - 4) / 2) + 1))
-            paste_sprite(bg, bank.char("mimi_happy_wave"), W * 0.16, H * 0.90, 440)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.84, H * 0.90, 460, flip_x=True)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_red_apple"], layer="back", seed=41)
+            ps(bg, bank.char("mimi_happy_wave"), W * 0.16, H * 0.90, 430)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.84, H * 0.90, 450, flip_x=True)
             for i in range(n_show):
                 ax = W * (0.5 - (n_show - 1) * 0.075 + i * 0.15)
-                ay = H * 0.58 - abs(math.sin(t * 5 + i * 0.7)) * 45
-                paste_sprite(bg, bank.char("prop_red_apple"), ax, ay, 210, anchor="center", draw_shadow=False)
-            draw_pop_badge(bg, f"{n_show} RED APPLES!" if n_show > 1 else "1 RED APPLE!", W * 0.5, 135, f_big, (238, 56, 56))
-            draw_pop_badge(bg, str(n_show), W * 0.5, 290, f_num, (255, 198, 38))
+                ay = H * 0.60 - abs(math.sin(t * 5 + i * 0.7)) * 42 * S
+                ps(bg, bank.char("prop_red_apple"), ax, ay, 200, anchor="center", draw_shadow=False, angle_deg=math.sin(t * 4 + i) * 14, parallax=1.55)
+            finish_scene(bg, ["prop_red_apple"], seed=41)
+            badge(bg, f"{n_show} RED APPLES!" if n_show > 1 else "1 RED APPLE!", W * 0.5, 112, f_big, (238, 56, 56))
+            badge(bg, str(n_show), W * 0.5, 255, f_num, (255, 198, 38))
         elif bar < 32:
-            # Blue Balloons 1..5
             n_show = min(5, max(1, int((bar - 18) / 2) + 1)) if bar >= 18 else 1
-            paste_sprite(bg, bank.char("mimi_jump_blue"), W * 0.16, H * 0.90 - bounce_g * 60, 440)
-            paste_sprite(bg, bank.char("bobo_happy_wave"), W * 0.84, H * 0.90, 460, flip_x=True)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_blue_balloon"], layer="back", seed=42)
+            ps(bg, bank.char("mimi_jump_blue"), W * 0.16, H * 0.90 - bounce_g * 55, 430)
+            ps(bg, bank.char("bobo_happy_wave"), W * 0.84, H * 0.90, 450, flip_x=True)
             for i in range(n_show):
                 bx = W * (0.5 - (n_show - 1) * 0.075 + i * 0.15)
-                by = H * 0.56 + math.sin(t * 3.5 + i) * 35
-                paste_sprite(bg, bank.char("prop_blue_balloon"), bx, by, 240, anchor="center", draw_shadow=False)
-            draw_pop_badge(bg, f"{n_show} BLUE BALLOONS!" if n_show > 1 else "1 BLUE BALLOON!", W * 0.5, 135, f_big, (38, 152, 245))
-            draw_pop_badge(bg, str(n_show), W * 0.5, 290, f_num, (72, 198, 255))
+                by = H * 0.58 + math.sin(t * 3.5 + i) * 32 * S
+                ps(bg, bank.char("prop_blue_balloon"), bx, by, 230, anchor="center", draw_shadow=False, angle_deg=math.sin(t * 3 + i) * 10, parallax=1.55)
+            finish_scene(bg, ["prop_blue_balloon"], seed=42)
+            badge(bg, f"{n_show} BLUE BALLOONS!" if n_show > 1 else "1 BLUE BALLOON!", W * 0.5, 112, f_big, (38, 152, 245))
+            badge(bg, str(n_show), W * 0.5, 255, f_num, (72, 198, 255))
         elif bar < 48:
-            # Yellow Stars 1..5
             n_show = min(5, max(1, int((bar - 34) / 2) + 1)) if bar >= 34 else 1
-            paste_sprite(bg, bank.char("mimi_clap_yellow"), W * 0.16, H * 0.90, 440)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.84, H * 0.90, 460, flip_x=True)
+            draw_parallax_floating_layer(bg, bank, cam, t, ["prop_yellow_star"], layer="back", seed=43)
+            ps(bg, bank.char("mimi_clap_yellow"), W * 0.16, H * 0.90, 430)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.84, H * 0.90, 450, flip_x=True)
             for i in range(n_show):
                 sx = W * (0.5 - (n_show - 1) * 0.075 + i * 0.15)
-                sy = H * 0.58 + math.cos(t * 4 + i) * 30
-                paste_sprite(bg, bank.char("prop_yellow_star"), sx, sy, 215, anchor="center", draw_shadow=False, angle_deg=math.sin(t * 5 + i) * 18)
-            draw_pop_badge(bg, f"{n_show} SHINY STARS!" if n_show > 1 else "1 SHINY STAR!", W * 0.5, 135, f_big, (245, 178, 22))
-            draw_pop_badge(bg, str(n_show), W * 0.5, 290, f_num, (255, 118, 66))
+                sy = H * 0.60 + math.cos(t * 4 + i) * 28 * S
+                ps(bg, bank.char("prop_yellow_star"), sx, sy, 205, anchor="center", draw_shadow=False, angle_deg=math.sin(t * 5 + i) * 20, parallax=1.55)
+            finish_scene(bg, ["prop_yellow_star"], seed=43)
+            badge(bg, f"{n_show} SHINY STARS!" if n_show > 1 else "1 SHINY STAR!", W * 0.5, 112, f_big, (245, 178, 22))
+            badge(bg, str(n_show), W * 0.5, 255, f_num, (255, 118, 66))
         elif bar < 60:
-            # Interactive Jump & Count 1..5!
             n_show = min(5, max(1, int(bar - 49))) if bar >= 50 else 1
-            paste_sprite(bg, bank.char("mimi_jump_blue"), W * 0.36, H * 0.88 - bounce_g * 190, 540)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 190, 560, flip_x=True)
-            draw_pop_badge(bg, f"JUMP! {n_show}!", W * 0.5, 140, f_big, (52, 186, 88))
+            draw_parallax_floating_layer(bg, bank, cam, t, all_props, layer="back", seed=44)
+            ps(bg, bank.char("mimi_jump_blue"), W * 0.36, H * 0.90 - bounce_g * 125, 490)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.90 - bounce_g * 125, 510, flip_x=True)
+            finish_scene(bg, all_props, seed=44)
+            badge(bg, f"JUMP! {n_show}!", W * 0.5, 115, f_big, (52, 186, 88))
         else:
-            # Counting Finale!
-            paste_sprite(bg, bank.char("mimi_happy_wave"), W * 0.34, H * 0.88 - bounce_g * 80, 550)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.66, H * 0.88 - bounce_g * 80, 570, flip_x=True)
+            draw_parallax_floating_layer(bg, bank, cam, t, all_props, layer="back", seed=45)
+            ps(bg, bank.char("mimi_happy_wave"), W * 0.34, H * 0.89 - bounce_g * 70, 520)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.66, H * 0.89 - bounce_g * 70, 540, flip_x=True)
             for i, p_name in enumerate(["prop_red_apple", "prop_blue_balloon", "prop_yellow_star", "prop_green_leaf", "prop_yellow_star"]):
-                paste_sprite(bg, bank.char(p_name), W * (0.18 + i * 0.16), H * 0.34 + math.sin(t * 5 + i) * 28, 155, anchor="center", draw_shadow=False)
-            draw_pop_badge(bg, "1 - 2 - 3 - 4 - 5! YAY!", W * 0.5, 135, f_big, (255, 86, 120))
-        draw_confetti_and_sparkles(bg, t, seed=5, count=20)
+                ps(bg, bank.char(p_name), W * (0.18 + i * 0.16), H * 0.36 + math.sin(t * 5 + i) * 26 * S, 150, anchor="center", draw_shadow=False, parallax=1.55)
+            finish_scene(bg, all_props, seed=45)
+            badge(bg, "1 - 2 - 3 - 4 - 5! YAY!", W * 0.5, 115, f_big, (255, 86, 120))
         return bg
 
     # =========================================================================
@@ -1019,19 +1037,18 @@ def render_frame(bank: AssetBank, t: float, f_big, f_sub, f_num):
     # =========================================================================
     if t < 390.0:
         lt = t - 355.0
-        cut = int(lt / 2.5) % 3
-        bg = bank.bg("bg_animals_farm_h", scale=1.04 + 0.10 * (cut == 1))
-        paste_sprite(bg, bank.char("mimi_surprised_excited"), W * 0.32, H * 0.90, 520)
-        paste_sprite(bg, bank.char("bobo_happy_wave"), W * 0.68, H * 0.90, 540, flip_x=True)
-        # Sneak peeks of animals popping up!
+        bg = bank.bg_with_camera("bg_animals_farm_h", cam, t)
+        draw_parallax_floating_layer(bg, bank, cam, t, ["prop_green_leaf", "prop_yellow_star"], layer="back", seed=55)
+        ps(bg, bank.char("mimi_surprised_excited"), W * 0.32, H * 0.90, 505)
+        ps(bg, bank.char("bobo_happy_wave"), W * 0.68, H * 0.90, 525, flip_x=True)
         if lt > 5.0:
-            paste_sprite(bg, bank.char("animal_puppy"), W * 0.12, H * 0.72 - abs(math.sin(t * 4)) * 30, 260)
+            ps(bg, bank.char("animal_puppy"), W * 0.13, H * 0.74 - abs(math.sin(t * 4)) * 28 * S, 255)
         if lt > 8.0:
-            paste_sprite(bg, bank.char("animal_frog"), W * 0.50, H * 0.74 - abs(math.sin(t * 5)) * 55, 250)
+            ps(bg, bank.char("animal_frog"), W * 0.50, H * 0.76 - abs(math.sin(t * 5)) * 50 * S, 245)
         if lt > 11.0:
-            paste_sprite(bg, bank.char("animal_bird"), W * 0.88, H * 0.42 + math.sin(t * 5) * 35, 230, anchor="center", draw_shadow=False)
-        draw_pop_badge(bg, "LISTEN! WHO IS THERE?" if lt < 15 else "ANIMAL FRIENDS!", W * 0.5, 130, f_big, (52, 186, 88))
-        draw_confetti_and_sparkles(bg, t, seed=6, count=18)
+            ps(bg, bank.char("animal_bird"), W * 0.87, H * 0.42 + math.sin(t * 5) * 32 * S, 225, anchor="center", draw_shadow=False)
+        finish_scene(bg, ["prop_green_leaf"], seed=55)
+        badge(bg, "LISTEN! WHO IS THERE?" if lt < 15 else "ANIMAL FRIENDS!", W * 0.5, 118, f_big, (52, 186, 88))
         return bg
 
     # =========================================================================
@@ -1040,54 +1057,55 @@ def render_frame(bank: AssetBank, t: float, f_big, f_sub, f_num):
     if t < 535.0:
         lt = t - 390.0
         bar = lt / (4.0 * 60.0 / 124.14)
-        cut = int(lt / 2.4) % 3
-        bg = bank.bg("bg_animals_farm_h", scale=1.04 + (0.14 if cut == 1 else 0.0), pan_x=(-0.12 if cut == 2 else 0.0))
+        cut = int(lt / 2.5) % 3
+        bg = bank.bg_with_camera("bg_animals_farm_h", cam, t)
+        draw_parallax_floating_layer(bg, bank, cam, t, ["prop_green_leaf", "prop_yellow_star"], layer="back", seed=60)
 
         if bar < 4:
-            paste_sprite(bg, bank.char("mimi_happy_wave"), W * 0.36, H * 0.88 - bounce_g * 50, 510)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 50, 530, flip_x=True)
-            draw_pop_badge(bg, "ANIMAL FRIENDS SONG!", W * 0.5, 135, f_big, (52, 186, 88))
+            ps(bg, bank.char("mimi_happy_wave"), W * 0.36, H * 0.89 - bounce_g * 45, 500)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.89 - bounce_g * 45, 520, flip_x=True)
+            finish_scene(bg, ["prop_green_leaf"], seed=60)
+            badge(bg, "ANIMAL FRIENDS SONG!", W * 0.5, 118, f_big, (52, 186, 88))
         elif bar < 16:
-            # PUPPY!
-            sz = 640 if cut == 1 else 540
-            paste_sprite(bg, bank.char("animal_puppy"), W * 0.50, H * 0.90 - bounce_g * 75, sz, angle_deg=math.sin(t * 7) * 9, flip_x=(cut == 2))
+            sz = 580 if cut == 1 else 510
+            ps(bg, bank.char("animal_puppy"), W * 0.50, H * 0.90 - bounce_g * 65, sz, angle_deg=math.sin(t * 7) * 9, flip_x=(cut == 2))
             if cut != 1:
-                paste_sprite(bg, bank.char("mimi_clap_yellow"), W * 0.18, H * 0.90, 420)
-                paste_sprite(bg, bank.char("bobo_happy_wave"), W * 0.82, H * 0.90, 440, flip_x=True)
-            draw_pop_badge(bg, "PUPPY! WOOF! WOOF!", W * 0.5, 135, f_big, (235, 136, 42))
+                ps(bg, bank.char("mimi_clap_yellow"), W * 0.18, H * 0.90, 415)
+                ps(bg, bank.char("bobo_happy_wave"), W * 0.82, H * 0.90, 435, flip_x=True)
+            finish_scene(bg, ["prop_yellow_star"], seed=61)
+            badge(bg, "PUPPY! WOOF! WOOF!", W * 0.5, 118, f_big, (235, 136, 42))
         elif bar < 32:
-            # FROG!
-            sz = 610 if cut == 1 else 500
-            paste_sprite(bg, bank.char("animal_frog"), W * 0.50, H * 0.90 - bounce_g * 220, sz, squash_x=1.1 - 0.16 * bounce_g, squash_y=0.9 + 0.18 * bounce_g)
+            sz = 540 if cut == 1 else 470
+            ps(bg, bank.char("animal_frog"), W * 0.50, H * 0.90 - bounce_g * 145, sz, squash_x=1.08 - 0.14 * (bounce_g / max(0.1, S)), squash_y=0.92 + 0.16 * (bounce_g / max(0.1, S)))
             if cut != 1:
-                paste_sprite(bg, bank.char("mimi_jump_blue"), W * 0.18, H * 0.90 - bounce_g * 120, 420)
-                paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.82, H * 0.90 - bounce_g * 120, 440, flip_x=True)
-            draw_pop_badge(bg, "FROG! RIBBIT! HOP!", W * 0.5, 135, f_big, (52, 186, 88))
+                ps(bg, bank.char("mimi_jump_blue"), W * 0.18, H * 0.90 - bounce_g * 95, 410)
+                ps(bg, bank.char("bobo_dance_excited"), W * 0.82, H * 0.90 - bounce_g * 95, 430, flip_x=True)
+            finish_scene(bg, ["prop_green_leaf"], seed=62)
+            badge(bg, "FROG! RIBBIT! HOP!", W * 0.5, 112, f_big, (52, 186, 88))
         elif bar < 48:
-            # BIRD!
-            sz = 540 if cut == 1 else 450
-            bx = W * 0.50 + math.sin(t * 2.2) * 180
-            by = H * 0.54 + math.cos(t * 4.5) * 80
-            paste_sprite(bg, bank.char("animal_bird"), bx, by, sz, anchor="center", draw_shadow=False, angle_deg=math.sin(t * 6) * 14, flip_x=(math.cos(t * 2.2) < 0))
+            sz = 500 if cut == 1 else 430
+            bx = W * 0.50 + math.sin(t * 2.2) * 170 * S
+            by = H * 0.55 + math.cos(t * 4.5) * 65 * S
+            ps(bg, bank.char("animal_bird"), bx, by, sz, anchor="center", draw_shadow=False, angle_deg=math.sin(t * 6) * 14, flip_x=(math.cos(t * 2.2) < 0))
             if cut != 1:
-                paste_sprite(bg, bank.char("mimi_surprised_excited"), W * 0.20, H * 0.90, 420)
-                paste_sprite(bg, bank.char("bobo_happy_wave"), W * 0.80, H * 0.90, 440, flip_x=True)
-            draw_pop_badge(bg, "BIRD! TWEET! FLY!", W * 0.5, 135, f_big, (38, 152, 245))
+                ps(bg, bank.char("mimi_surprised_excited"), W * 0.20, H * 0.90, 415)
+                ps(bg, bank.char("bobo_happy_wave"), W * 0.80, H * 0.90, 435, flip_x=True)
+            finish_scene(bg, ["prop_blue_balloon"], seed=63)
+            badge(bg, "BIRD! TWEET! FLY!", W * 0.5, 115, f_big, (38, 152, 245))
         elif bar < 64:
-            # CAT & BUNNY!
-            paste_sprite(bg, bank.char("mimi_happy_wave" if bar < 56 else "mimi_spin_green"), W * 0.36, H * 0.88 - bounce_g * 80, 560)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 120, 580, flip_x=True)
+            ps(bg, bank.char("mimi_happy_wave" if bar < 56 else "mimi_spin_green"), W * 0.36, H * 0.89 - bounce_g * 70, 520)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.89 - bounce_g * 95, 540, flip_x=True)
+            finish_scene(bg, all_props, seed=64)
             lbl = "KITTY! MEOW!" if bar < 52 else ("BUNNY! HOP! HOP!" if bar < 56 else "ALL FRIENDS DANCE!")
-            draw_pop_badge(bg, lbl, W * 0.5, 135, f_big, (255, 86, 120))
+            badge(bg, lbl, W * 0.5, 115, f_big, (255, 86, 120))
         else:
-            # ALL 5 ANIMALS PARTY FINALE!
-            paste_sprite(bg, bank.char("animal_puppy"), W * 0.14, H * 0.90 - bounce_g * 60, 380)
-            paste_sprite(bg, bank.char("mimi_jump_blue"), W * 0.34, H * 0.90 - bounce_g * 90, 440)
-            paste_sprite(bg, bank.char("animal_frog"), W * 0.50, H * 0.90 - bounce_g * 130, 360)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.68, H * 0.90 - bounce_g * 90, 450, flip_x=True)
-            paste_sprite(bg, bank.char("animal_bird"), W * 0.86, H * 0.50 + math.sin(t * 6) * 45, 320, anchor="center", draw_shadow=False)
-            draw_pop_badge(bg, "HAPPY ANIMAL PARTY!", W * 0.5, 135, f_big, (255, 138, 38))
-        draw_confetti_and_sparkles(bg, t, seed=7, count=22)
+            ps(bg, bank.char("animal_puppy"), W * 0.14, H * 0.90 - bounce_g * 55, 375)
+            ps(bg, bank.char("mimi_jump_blue"), W * 0.34, H * 0.90 - bounce_g * 80, 430)
+            ps(bg, bank.char("animal_frog"), W * 0.50, H * 0.90 - bounce_g * 105, 355)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.68, H * 0.90 - bounce_g * 80, 445, flip_x=True)
+            ps(bg, bank.char("animal_bird"), W * 0.86, H * 0.50 + math.sin(t * 6) * 40 * S, 315, anchor="center", draw_shadow=False)
+            finish_scene(bg, all_props, seed=65)
+            badge(bg, "HAPPY ANIMAL PARTY!", W * 0.5, 115, f_big, (255, 138, 38))
         return bg
 
     # =========================================================================
@@ -1095,83 +1113,83 @@ def render_frame(bank: AssetBank, t: float, f_big, f_sub, f_num):
     # =========================================================================
     if t < 565.0:
         lt = t - 535.0
-        cut = int(lt / 2.5) % 3
-        bg = bank.bg("bg_body_stage_h", scale=1.04 + 0.10 * (cut == 1))
-        paste_sprite(bg, bank.char("mimi_surprised_excited" if lt < 14 else "mimi_clap_yellow"), W * 0.36, H * 0.88, 530)
-        paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 60, 550, flip_x=True)
-        draw_pop_badge(bg, "WOW! A MUSIC STAGE!" if lt < 15 else "MOVE YOUR BODY!", W * 0.5, 130, f_big, (165, 86, 245))
-        draw_confetti_and_sparkles(bg, t, seed=8, count=30)
+        bg = bank.bg_with_camera("bg_body_stage_h", cam, t)
+        draw_parallax_floating_layer(bg, bank, cam, t, ["prop_yellow_star", "prop_blue_balloon"], layer="back", seed=75)
+        ps(bg, bank.char("mimi_surprised_excited" if lt < 14 else "mimi_clap_yellow"), W * 0.36, H * 0.89, 515)
+        ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.89 - bounce_g * 55, 535, flip_x=True)
+        finish_scene(bg, ["prop_yellow_star"], seed=75)
+        badge(bg, "WOW! A MUSIC STAGE!" if lt < 15 else "MOVE YOUR BODY!", W * 0.5, 115, f_big, (165, 86, 245))
         return bg
 
     # =========================================================================
-    # 9:25 - 11:25  CORNER 4: MOVE YOUR BODY DANCE (120s -> 64 bars @ 128 BPM)
+    # 9:25 - 11:25  CORNER 4: MOVE YOUR BODY DANCE (120s)
     # =========================================================================
     if t < 685.0:
         lt = t - 565.0
         bar = lt / 1.875
-        cut = int(lt / 2.2) % 3
-        bg = bank.bg("bg_body_stage_h", scale=1.04 + (0.14 if cut == 1 else 0.0), pan_x=(0.10 if cut == 2 else 0.0))
+        cut = int(lt / 2.5) % 3
+        bg = bank.bg_with_camera("bg_body_stage_h", cam, t)
+        draw_parallax_floating_layer(bg, bank, cam, t, all_props, layer="back", seed=80)
 
         if bar < 4:
-            paste_sprite(bg, bank.char("mimi_happy_wave"), W * 0.36, H * 0.88 - bounce_g * 50, 520)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 50, 540, flip_x=True)
-            draw_pop_badge(bg, "MOVE YOUR BODY!", W * 0.5, 135, f_big, (165, 86, 245))
+            ps(bg, bank.char("mimi_happy_wave"), W * 0.36, H * 0.89 - bounce_g * 45, 505)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.89 - bounce_g * 45, 525, flip_x=True)
+            finish_scene(bg, all_props, seed=80)
+            badge(bg, "MOVE YOUR BODY!", W * 0.5, 115, f_big, (165, 86, 245))
         elif bar < 16:
-            # HEAD & EARS
-            sz = 620 if cut == 1 else 530
+            sz = 555 if cut == 1 else 505
             tilt = math.sin(t * 8) * 14
-            paste_sprite(bg, bank.char("mimi_surprised_excited" if bar >= 8 else "mimi_happy_wave"), W * 0.36, H * 0.88, sz, angle_deg=tilt)
-            paste_sprite(bg, bank.char("bobo_happy_wave"), W * 0.64, H * 0.88, sz, flip_x=True, angle_deg=-tilt)
-            lbl = "TOUCH YOUR HEAD!" if bar < 8 else "WIGGLE YOUR EARS!"
-            draw_pop_badge(bg, lbl, W * 0.5, 135, f_big, (255, 86, 120))
+            ps(bg, bank.char("mimi_surprised_excited" if bar >= 8 else "mimi_happy_wave"), W * 0.36, H * 0.89, sz, angle_deg=tilt)
+            ps(bg, bank.char("bobo_happy_wave"), W * 0.64, H * 0.89, sz, flip_x=True, angle_deg=-tilt)
+            finish_scene(bg, ["prop_yellow_star"], seed=81)
+            badge(bg, "TOUCH YOUR HEAD!" if bar < 8 else "WIGGLE YOUR EARS!", W * 0.5, 115, f_big, (255, 86, 120))
         elif bar < 32:
-            # PAWS & TUMMY
-            sz = 620 if cut == 1 else 530
-            paste_sprite(bg, bank.char("mimi_clap_yellow"), W * 0.36, H * 0.88 - bounce_g * 45, sz, angle_deg=math.sin(t * 7) * 10)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 45, sz, flip_x=True)
+            sz = 555 if cut == 1 else 505
+            ps(bg, bank.char("mimi_clap_yellow"), W * 0.36, H * 0.89 - bounce_g * 40, sz, angle_deg=math.sin(t * 7) * 10)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.89 - bounce_g * 40, sz, flip_x=True)
+            finish_scene(bg, ["prop_yellow_star", "prop_red_apple"], seed=82)
             lbl = "WAVE YOUR PAWS!" if bar < 20 else ("PAT YOUR TUMMY!" if bar < 26 else "SHAKE! SHAKE!")
-            draw_pop_badge(bg, lbl, W * 0.5, 135, f_big, (245, 168, 22))
+            badge(bg, lbl, W * 0.5, 115, f_big, (245, 168, 22))
         elif bar < 48:
-            # FEET & WHOLE BODY
-            sz = 610 if cut == 1 else 520
+            sz = 530 if cut == 1 else 490
             if bar < 36:
-                paste_sprite(bg, bank.char("mimi_stomp_red"), W * 0.36, H * 0.88, sz, flip_x=(int(t * 3) % 2 == 1))
-                paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 70, sz, flip_x=True)
+                ps(bg, bank.char("mimi_stomp_red"), W * 0.36, H * 0.89, sz, flip_x=(int(t * 3) % 2 == 1))
+                ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.89 - bounce_g * 65, sz, flip_x=True)
                 lbl = "TAP YOUR FEET!"
             elif bar < 40:
-                paste_sprite(bg, bank.char("mimi_jump_blue"), W * 0.36, H * 0.88 - bounce_g * 200, sz)
-                paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 200, sz, flip_x=True)
+                ps(bg, bank.char("mimi_jump_blue"), W * 0.36, H * 0.90 - bounce_g * 120, sz)
+                ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.90 - bounce_g * 120, sz, flip_x=True)
                 lbl = "JUMP UP HIGH!"
             else:
                 tw = math.cos(t * 7.5)
                 sx = math.copysign(max(0.32, abs(tw)), tw)
-                paste_sprite(bg, bank.char("mimi_spin_green"), W * 0.36, H * 0.88 - bounce_g * 50, sz, squash_x=sx)
-                paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 50, sz, squash_x=-sx)
+                ps(bg, bank.char("mimi_spin_green"), W * 0.36, H * 0.89 - bounce_g * 45, sz, squash_x=sx)
+                ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.89 - bounce_g * 45, sz, squash_x=-sx)
                 lbl = "SHAKE YOUR BODY!"
-            draw_pop_badge(bg, lbl, W * 0.5, 135, f_big, (38, 152, 245))
+            finish_scene(bg, ["prop_blue_balloon", "prop_green_leaf"], seed=83)
+            badge(bg, lbl, W * 0.5, 115, f_big, (38, 152, 245))
         else:
-            # HIGH-ENERGY BODY FINALE!
             poses = ["mimi_happy_wave", "mimi_clap_yellow", "mimi_jump_blue", "mimi_spin_green"]
             m_pose = poses[int(t * 1.4) % 4]
-            paste_sprite(bg, bank.char(m_pose), W * 0.36, H * 0.88 - bounce_g * 120, 560, angle_deg=math.sin(t * 9) * 11)
-            paste_sprite(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.88 - bounce_g * 120, 580, flip_x=True, angle_deg=-math.sin(t * 9) * 11)
-            draw_pop_badge(bg, "HEAD! EARS! PAWS! FEET!", W * 0.5, 135, f_big, (52, 186, 88))
-        draw_confetti_and_sparkles(bg, t, seed=9, count=28)
+            ps(bg, bank.char(m_pose), W * 0.36, H * 0.90 - bounce_g * 95, 515, angle_deg=math.sin(t * 9) * 11)
+            ps(bg, bank.char("bobo_dance_excited"), W * 0.64, H * 0.90 - bounce_g * 95, 535, flip_x=True, angle_deg=-math.sin(t * 9) * 11)
+            finish_scene(bg, all_props, seed=84)
+            badge(bg, "HEAD! EARS! PAWS! FEET!", W * 0.5, 115, f_big, (52, 186, 88))
         return bg
 
     # =========================================================================
     # 11:25 - 12:00  ALL-FRIENDS GRAND FINALE & GOODBYE (35s)
     # =========================================================================
     lt = t - 685.0
-    bg = bank.bg("bg_park_rainbow_h", scale=1.03 + 0.10 * (lt / 35.0))
-    paste_sprite(bg, bank.char("animal_puppy"), W * 0.14, H * 0.90 - bounce_g * 55, 390)
-    paste_sprite(bg, bank.char("mimi_happy_wave"), W * 0.34, H * 0.90 - bounce_g * 75, 480, angle_deg=math.sin(t * 5) * 6)
-    paste_sprite(bg, bank.char("animal_frog"), W * 0.50, H * 0.90 - bounce_g * 110, 360)
-    paste_sprite(bg, bank.char("bobo_happy_wave"), W * 0.68, H * 0.90 - bounce_g * 75, 500, flip_x=True, angle_deg=-math.sin(t * 5) * 6)
-    paste_sprite(bg, bank.char("animal_bird"), W * 0.86, H * 0.48 + math.sin(t * 5) * 40, 320, anchor="center", draw_shadow=False)
-    lbl = "YOU DID GREAT!" if lt < 22 else "BYE BYE! SEE YOU SOON!"
-    draw_pop_badge(bg, lbl, W * 0.5, 135, f_big, (255, 86, 120))
-    draw_confetti_and_sparkles(bg, t, seed=10, count=36)
+    bg = bank.bg_with_camera("bg_park_rainbow_h", cam, t)
+    draw_parallax_floating_layer(bg, bank, cam, t, all_props, layer="back", seed=95)
+    ps(bg, bank.char("animal_puppy"), W * 0.14, H * 0.90 - bounce_g * 50, 380)
+    ps(bg, bank.char("mimi_happy_wave"), W * 0.34, H * 0.90 - bounce_g * 70, 465, angle_deg=math.sin(t * 5) * 6)
+    ps(bg, bank.char("animal_frog"), W * 0.50, H * 0.90 - bounce_g * 95, 355)
+    ps(bg, bank.char("bobo_happy_wave"), W * 0.68, H * 0.90 - bounce_g * 70, 485, flip_x=True, angle_deg=-math.sin(t * 5) * 6)
+    ps(bg, bank.char("animal_bird"), W * 0.86, H * 0.48 + math.sin(t * 5) * 38 * S, 315, anchor="center", draw_shadow=False)
+    finish_scene(bg, all_props, seed=95)
+    badge(bg, "YOU DID GREAT!" if lt < 22 else "BYE BYE! SEE YOU SOON!", W * 0.5, 115, f_big, (255, 86, 120))
     return bg
 
 
@@ -1182,30 +1200,28 @@ def _render_chunk(args):
         return chunk_mp4
 
     global W, H
-    # 2D animation standard "on twos" (12fps drawn -> 24fps output) at 960x540 -> Lanczos 1920x1080
+    # TRUE 24fps full-motion (zero frame duplication!) at 960x540 -> crisp Lanczos 1920x1080 + preset veryfast
     rw, rh = 960, 540
     W, H = rw, rh
-    draw_fps = 12
     bank = AssetBank(rw, rh)
-    f_big = bank.font(44)
-    f_sub = bank.font(34)
-    f_num = bank.font(56)
+    f_big = bank.font(42)
+    f_sub = bank.font(33)
+    f_num = bank.font(54)
 
     cmd = [
         "ffmpeg", "-y", "-loglevel", "warning",
         "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
-        "-s", f"{rw}x{rh}", "-r", str(draw_fps), "-i", "-",
+        "-s", f"{rw}x{rh}", "-r", str(FPS), "-i", "-",
         "-vf", "scale=1920:1080:flags=lanczos",
-        "-r", str(FPS),
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24",
-        "-maxrate", "850k", "-bufsize", "1700k",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
+        "-maxrate", "920k", "-bufsize", "1840k",
         "-pix_fmt", "yuv420p",
         chunk_mp4,
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    n_frames = int(round((end_sec - start_sec) * draw_fps))
+    n_frames = int(round((end_sec - start_sec) * FPS))
     for i in range(n_frames):
-        t = start_sec + i / draw_fps
+        t = start_sec + i / FPS
         frame = render_frame(bank, t, f_big, f_sub, f_num)
         proc.stdin.write(frame.tobytes())
     proc.stdin.close()
@@ -1217,14 +1233,17 @@ def _render_chunk(args):
 
 
 def render_video_parallel():
-    print("[Pilot] Rendering 12-minute 1920x1080 video in 4 fast chunks (12fps on-twos -> 24fps 1080p)...", flush=True)
-    bounds = [(0, 0.0, 180.0), (1, 180.0, 360.0), (2, 360.0, 540.0), (3, 540.0, TOTAL_SEC)]
-    tasks = [(idx, s, e, os.path.join(REPO_DIR, "output", f"_pilot_part{idx}.mp4")) for idx, s, e in bounds]
+    print("[Pilot] Rendering 12-minute 1920x1080 TRUE 24fps 5-layer parallax video in 8 resumable chunks...", flush=True)
+    step = 90.0
+    tasks = []
+    for idx in range(8):
+        s = idx * step
+        e = min(TOTAL_SEC, (idx + 1) * step)
+        tasks.append((idx, s, e, os.path.join(REPO_DIR, "output", f"_pilot24_part{idx}.mp4")))
 
     with ProcessPoolExecutor(max_workers=2) as ex:
         chunk_files = list(ex.map(_render_chunk, tasks))
 
-    # Concatenate video chunks + mux 12-minute audio
     concat_txt = os.path.join(REPO_DIR, "output", "_pilot_concat.txt")
     with open(concat_txt, "w") as f:
         for cf in chunk_files:
